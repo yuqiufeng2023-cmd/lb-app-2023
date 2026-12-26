@@ -33,7 +33,7 @@ import AVFoundation
   @State private var offline = false
   // Live overlay: recognized blocks auto-translated on-device (Apple
   // offline, no key/no cost) and drawn over the original text.
-  struct LiveBlock: Identifiable, Equatable { let id: UUID; let text: String; let bounds: CGRect }
+  struct LiveBlock: Identifiable, Equatable { let id: Int; let text: String; let bounds: CGRect }
   @State private var liveBlocks: [LiveBlock] = []
   @State private var liveCache: [String: String] = [:]
   @State private var livePending: Set<String> = []
@@ -268,7 +268,7 @@ import AVFoundation
   @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate {
     var parent: ScannerRepresentable
     var delivered = false
-    var items: [UUID: LiveCameraScanner.LiveBlock] = [:]
+    var items: [Int: LiveCameraScanner.LiveBlock] = [:]
     var lastPublish = Date.distantPast
     init(_ parent: ScannerRepresentable) { self.parent = parent }
     func dataScanner(_ dataScanner: DataScannerViewController, didTapOn item: RecognizedItem) {
@@ -282,7 +282,7 @@ import AVFoundation
     func dataScanner(_ dataScanner: DataScannerViewController, didRemove removedItems: [RecognizedItem], allItems: [RecognizedItem]) { sync(allItems) }
     private func sync(_ all: [RecognizedItem]) {
       guard !delivered else { return }
-      var next: [UUID: LiveCameraScanner.LiveBlock] = [:]
+      var next: [Int: LiveCameraScanner.LiveBlock] = [:]
       for item in all {
         guard case .text(let value) = item else { continue }
         let text = value.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
