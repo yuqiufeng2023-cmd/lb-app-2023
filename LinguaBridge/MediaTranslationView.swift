@@ -26,6 +26,8 @@ private struct ImportedPhotoMovie: Transferable {
 @MainActor enum MediaFileSpeech {
   static func authorize() async throws {
     try Task.checkCancellation()
+    // WhisperKit is fully on-device and needs no speech-recognition grant.
+    if MediaSpeechEngine.current == .whisperKit { try WhisperModelManager.shared.requireModel(); return }
     let existing = SFSpeechRecognizer.authorizationStatus()
     let granted: Bool
     if existing == .notDetermined {
@@ -45,8 +47,23 @@ private struct ImportedPhotoMovie: Transferable {
     if onDevice && !recognizer.supportsOnDeviceRecognition { throw AppError(message: "该语言不支持本机文件语音识别。Apple 离线引擎不会联网识别；请选择受支持的语言，或主动选择其他引擎及识别方式。") }
     return recognizer
   }
+  // Preflight for a media job under the selected speech engine.
+  static func preflight(locale: String, onDevice: Bool) throws {
+    if MediaSpeechEngine.current == .whisperKit { try WhisperModelManager.shared.requireModel(); return }
+    _ = try checkAvailability(locale: locale, onDevice: onDevice)
+  }
   static func recognize(_ scratch: MediaRecognitionScratch, locale: String, onDevice: Bool, owner: UUID,
                         authorize: () throws -> Void) async throws -> [Word] {
+    if MediaSpeechEngine.current == .whisperKit {
+      try authorize()
+      guard let child = MediaWorkerGate.shared.acquireChild(of: owner) else {
+        throw AppError(message: "上一段语音识别仍在清理，请稍后重试")
+      }
+      defer { MediaWorkerGate.shared.release(child) }
+      let outcome = try await WhisperModelManager.shared.transcribe(url: scratch.url, locale: locale)
+      try authorize()
+      return outcome.words
+    }
     try await MediaSpeechRetry.run(onDevice: onDevice, authorize: authorize) {
       try await recognizeAttempt(scratch, locale: locale, onDevice: onDevice, owner: owner)
     }
@@ -168,6 +185,36 @@ private struct ImportedPhotoMovie: Transferable {
     let note: String
   }
   static func identify(asset: AVURLAsset, durationMS: Int, preferred: [String], onDevice: Bool) async -> Outcome {
+    if MediaSpeechEngine.current == .whisperKit {
+      guard WhisperModelManager.shared.isDownloaded else {
+        return Outcome(localeID: nil, note: "WhisperKit 模型未下载，未自动识别源语言，已保留手动选择")
+      }
+      let ranges = MediaSubtitle.languageIDExcerpts(durationMS: durationMS)
+      guard let range = ranges.first, let owner = MediaWorkerGate.shared.acquire() else {
+        return Outcome(localeID: nil, note: "未能自动识别源语言，请手动选择")
+      }
+      defer { MediaWorkerGate.shared.release(owner) }
+      do {
+        let scratch = try MediaRecognitionScratch.make()
+        defer { withExtendedLifetime(scratch) {} }
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A),
+              exporter.supportedFileTypes.contains(.m4a) else {
+          return Outcome(localeID: nil, note: "未能自动识别源语言，请手动选择")
+        }
+        let end = CMTimeMinimum(CMTime(value: Int64(range.upperBound), timescale: 1000), try await asset.load(.duration))
+        exporter.timeRange = CMTimeRange(start: CMTime(value: Int64(range.lowerBound), timescale: 1000), end: end)
+        try await exporter.export(to: scratch.url, as: .m4a)
+        let outcome = try await WhisperModelManager.shared.transcribe(url: scratch.url, locale: nil)
+        guard let code = outcome.language?.lowercased(), !outcome.words.isEmpty else {
+          return Outcome(localeID: nil, note: "未能自动识别源语言，请手动选择")
+        }
+        let match = preferred.first { $0.lowercased().hasPrefix(code + "-") }
+          ?? Language.all.first { $0.id.lowercased().hasPrefix(code + "-") }?.id
+        return Outcome(localeID: match, note: match == nil ? "未能自动识别源语言，请手动选择" : "")
+      } catch {
+        return Outcome(localeID: nil, note: "未能自动识别源语言，请手动选择")
+      }
+    }
     guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
       return Outcome(localeID: nil, note: "授权语音识别后可自动识别源语言，已保留手动选择")
     }
@@ -1670,7 +1717,7 @@ enum MediaResumeOrchestrator {
     try verifyAuthorization(plan)
     if case .apple = plan.engine { try await appleTranslator.requireInstalled(from: plan.from.id, to: plan.to.id); try check(id) }
     try await MediaFileSpeech.authorize(); try check(id)
-    _ = try MediaFileSpeech.checkAvailability(locale: plan.from.id, onDevice: plan.onDevice)
+    try MediaFileSpeech.preflight(locale: plan.from.id, onDevice: plan.onDevice)
     let values = try file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])
     guard values.isRegularFile == true, let size = values.fileSize, size > 0, let modified = values.contentModificationDate else {
       throw AppError(message: "无法验证原文件状态，请先将音视频保存到本机文件")
@@ -2085,6 +2132,8 @@ enum MediaTranslationInitialMode: Sendable {
   // Built once when processing finishes so the player is directly
   // visible on the page (no 播放 button, no sheet).
   @State private var finishedPlayback: MediaPlaybackRequest?
+  @StateObject private var burnIn = SubtitleBurnInExporter()
+  @State private var confirmBurnIn = false
   @State private var languageManuallyChosen = false
   private var from: Language { Language.all.first { $0.id == fromID } ?? Language.all[1] }
   private var to: Language { Language.all.first { $0.id == toID } ?? Language.all[0] }
@@ -2299,6 +2348,21 @@ enum MediaTranslationInitialMode: Sendable {
             Button { prepareExport() } label: {
               Label("保存字幕文件（\(format.label)）", systemImage: "square.and.arrow.up")
             }.disabled(job.cueStoreRecoveryRequired)
+            if job.hasVideo {
+              if burnIn.running {
+                ProgressView(value: burnIn.progress) { Text("正在烧录双语字幕… \(Int(burnIn.progress * 100))%") }
+                Button("取消烧录", role: .destructive) { burnIn.cancel() }
+              } else {
+                Button { if job.durationMS > 600_000 { confirmBurnIn = true } else { startBurnIn() } } label: {
+                  Label("烧录字幕导出视频", systemImage: "captions.bubble")
+                }.disabled(job.cueStoreRecoveryRequired || job.busy)
+              }
+              if !burnIn.note.isEmpty { Text(burnIn.note).font(.caption).foregroundStyle(.secondary) }
+              if let burned = burnIn.outputURL, !burnIn.running {
+                ShareLink(item: burned) { Label("分享烧录视频", systemImage: "square.and.arrow.up") }
+                Button("存入相册") { burnIn.saveToPhotos() }
+              }
+            }
           }
         }
         if job.hasFile || job.hasStarted {
@@ -2339,6 +2403,10 @@ enum MediaTranslationInitialMode: Sendable {
             finishedPlayback = nil; pendingAutoStart = true
             job.importPhoto(item); photoSelection = nil
           }
+        }
+        .confirmationDialog("长视频烧录耗时较长，可能需要数分钟并明显发热，继续？", isPresented: $confirmBurnIn, titleVisibility: .visible) {
+          Button("开始烧录") { startBurnIn() }
+          Button("取消", role: .cancel) {}
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: exportType, defaultFilename: exportName) { result in
           if case .failure = result { job.setError("字幕导出失败，请检查存储空间和文件权限") }
@@ -2570,6 +2638,12 @@ enum MediaTranslationInitialMode: Sendable {
                                                current: store.current,
                                                configurationWritable: store.configurationWritable)
     })
+  }
+  private func startBurnIn() {
+    do {
+      let cues = try job.cueSource().materializedCues(limit: SubtitleBurnInExporter.maximumCues)
+      burnIn.start(sourceURL: try job.playbackSource(), cues: cues, style: MediaCaptionStyle.stored())
+    } catch { job.setError(error.localizedDescription) }
   }
   private func prepareExport() {
     do {

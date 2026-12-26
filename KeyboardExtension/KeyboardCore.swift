@@ -11,7 +11,7 @@ import Foundation
 // keyboard supports; anything else degrades to a Chinese prompt in the UI.
 
 enum KeyboardProviderMode: String, Codable, Sendable {
-  case responses, chat, localChat, gemini, claude, googleTranslate
+  case responses, chat, localChat, gemini, claude, googleTranslate, myMemory, microsoftTranslate, deepL, baiduTranslate
 }
 
 struct KeyboardProviderConfig: Codable, Equatable, Sendable {
@@ -377,8 +377,33 @@ enum KeyboardCore {
 
   // Same scope string the main app stores inside its Keychain credential, so
   // the keyboard can identify the mirrored item for the shared provider.
+  static func pinnedEndpoint(base: String, mode: KeyboardProviderMode) -> URLComponents? {
+    switch mode {
+    case .googleTranslate: return googleEndpoint(base: base)
+    case .myMemory:
+      guard let c = endpoint(base: base), c.host?.lowercased() == "api.mymemory.translated.net",
+        (c.port ?? 443) == 443, ["", "/get"].contains(c.percentEncodedPath) else { return nil }
+      return c
+    case .microsoftTranslate:
+      guard let c = endpoint(base: base),
+        c.host?.lowercased() == "api.cognitive.microsofttranslator.com",
+        (c.port ?? 443) == 443, ["", "/translate"].contains(c.percentEncodedPath) else { return nil }
+      return c
+    case .deepL:
+      guard let c = endpoint(base: base),
+        ["api-free.deepl.com", "api.deepl.com"].contains(c.host?.lowercased() ?? ""),
+        (c.port ?? 443) == 443, c.percentEncodedPath.isEmpty else { return nil }
+      return c
+    case .baiduTranslate:
+      guard let c = endpoint(base: base), c.host?.lowercased() == "fanyi-api.baidu.com",
+        (c.port ?? 443) == 443, c.percentEncodedPath.isEmpty else { return nil }
+      return c
+    default: return endpoint(base: base)
+    }
+  }
+
   static func credentialScope(base: String, mode: KeyboardProviderMode) -> String? {
-    let c = mode == .googleTranslate ? googleEndpoint(base: base) : endpoint(base: base)
+    let c = pinnedEndpoint(base: base, mode: mode)
     guard let c, let host = c.host, let scheme = c.scheme else { return nil }
     return "\(scheme)://\(host.lowercased()):\(c.port ?? 443)\(c.percentEncodedPath)|\(mode.rawValue)"
   }
@@ -394,6 +419,92 @@ enum KeyboardCore {
       value.range(of: "^[a-z]{2}-[a-z]{2}$", options: .regularExpression) != nil
     { return String(prefix) }
     return nil
+  }
+
+  static func myMemoryLanguageCode(english: String) -> String? {
+    guard let code = googleLanguageCode(english: english) else { return nil }
+    return code.hasPrefix("zh") ? "zh" : code
+  }
+  static func deepLLanguageCode(english: String, source: Bool) -> String? {
+    guard let code = googleLanguageCode(english: english) else { return nil }
+    switch code {
+    case "zh-CN": return source ? "ZH" : "ZH-HANS"
+    case "zh-TW": return source ? "ZH" : "ZH-HANT"
+    case "ur": return nil
+    default: return code.uppercased()
+    }
+  }
+  static func baiduLanguageCode(english: String) -> String? {
+    guard let code = googleLanguageCode(english: english) else { return nil }
+    switch code {
+    case "zh-CN": return "zh"
+    case "zh-TW": return "cht"
+    case "ja": return "jp"
+    case "ko": return "kor"
+    case "ar": return "ara"
+    case "ur": return "urd"
+    default: return code
+    }
+  }
+  // Mirrors TranslationAPI.formEncoded / md5Hex in the main app.
+  static func formEncoded(_ fields: [(String, String)]) -> Data {
+    func encode(_ value: String) -> String {
+      var out = ""
+      for byte in value.utf8 {
+        let unreserved = (65...90).contains(byte) || (97...122).contains(byte)
+          || (48...57).contains(byte) || [45, 46, 95, 126].contains(byte)
+        out += unreserved ? String(UnicodeScalar(byte)) : String(format: "%%%02X", byte)
+      }
+      return out
+    }
+    return Data(fields.map { "\(encode($0.0))=\(encode($0.1))" }.joined(separator: "&").utf8)
+  }
+  static func md5Hex(_ text: String) -> String {
+    let shifts: [UInt32] = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+      5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+      4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+      6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21]
+    let table: [UInt32] = (0..<64).map {
+      UInt32(floor(abs(sin(Double($0 + 1))) * 4294967296.0))
+    }
+    var bytes = [UInt8](text.utf8)
+    let bitLength = UInt64(bytes.count) &* 8
+    bytes.append(0x80)
+    while bytes.count % 64 != 56 { bytes.append(0) }
+    for i in 0..<8 { bytes.append(UInt8((bitLength >> UInt64(8 * i)) & 0xff)) }
+    var a0: UInt32 = 0x67452301, b0: UInt32 = 0xefcdab89
+    var c0: UInt32 = 0x98badcfe, d0: UInt32 = 0x10325476
+    for chunkStart in stride(from: 0, to: bytes.count, by: 64) {
+      var words = [UInt32](repeating: 0, count: 16)
+      for i in 0..<16 {
+        let j = chunkStart + i * 4
+        words[i] = UInt32(bytes[j]) | UInt32(bytes[j + 1]) << 8
+          | UInt32(bytes[j + 2]) << 16 | UInt32(bytes[j + 3]) << 24
+      }
+      var (a, b, c, d) = (a0, b0, c0, d0)
+      for i in 0..<64 {
+        let f: UInt32, g: Int
+        switch i / 16 {
+        case 0: f = (b & c) | (~b & d); g = i
+        case 1: f = (d & b) | (~d & c); g = (5 * i + 1) % 16
+        case 2: f = b ^ c ^ d; g = (3 * i + 5) % 16
+        default: f = c ^ (b | ~d); g = (7 * i) % 16
+        }
+        let sum = a &+ f &+ table[i] &+ words[g]
+        let rotated = (sum << shifts[i]) | (sum >> (32 - shifts[i]))
+        a = d; d = c; c = b; b = b &+ rotated
+      }
+      a0 &+= a; b0 &+= b; c0 &+= c; d0 &+= d
+    }
+    return [a0, b0, c0, d0].flatMap { word in
+      (0..<4).map { String(format: "%02x", (word >> UInt32(8 * $0)) & 0xff) }
+    }.joined()
+  }
+  static func microsoftLanguageCode(english: String) -> String? {
+    guard let code = googleLanguageCode(english: english) else { return nil }
+    if code == "zh-CN" { return "zh-Hans" }
+    if code == "zh-TW" { return "zh-Hant" }
+    return code
   }
 
   // Splits outer whitespace so a translation of the trimmed core can be
@@ -503,8 +614,7 @@ enum KeyboardCore {
   // MARK: - Request construction
 
   static func requestURL(config: KeyboardProviderConfig) -> URL? {
-    let root = config.mode == .googleTranslate
-      ? googleEndpoint(base: config.base) : endpoint(base: config.base)
+    let root = pinnedEndpoint(base: config.base, mode: config.mode)
     guard let root, let base = root.url?.absoluteString else { return nil }
     let route: String
     switch config.mode {
@@ -516,6 +626,10 @@ enum KeyboardCore {
       guard m.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil else { return nil }
       route = "models/\(m):generateContent"
     case .googleTranslate: route = "v2"
+    case .myMemory: route = "get"
+    case .microsoftTranslate: route = "translate"
+    case .deepL: route = "v2/translate"
+    case .baiduTranslate: route = "api/trans/vip/translate"
     }
     return URLComponents(string: base + "/" + route)?.url
   }
@@ -556,21 +670,93 @@ enum KeyboardCore {
       let core = splitOuterWhitespace(text).core
       guard !core.isEmpty, core.utf8.count <= 24_000 else { return nil }
       return ["q": [core], "target": target, "source": source, "format": "text", "model": "nmt"]
+    case .myMemory, .microsoftTranslate, .deepL, .baiduTranslate:
+      return nil // GET query / array / form body; built in makeRequest.
     }
   }
 
   static func makeRequest(
     config: KeyboardProviderConfig, key: String, text: String, from: String, to: String
   ) -> URLRequest? {
-    guard isValidKey(key),
-      let url = requestURL(config: config), url.scheme == "https",
-      let body = requestBody(config: config, text: text, from: from, to: to),
-      let data = try? JSONSerialization.data(withJSONObject: body)
-    else { return nil }
+    guard let url = requestURL(config: config), url.scheme == "https" else { return nil }
+    if config.mode == .myMemory {
+      // Free, no key: GET /get?q=...&langpair=src|dst (bounded text).
+      guard key.isEmpty, let target = myMemoryLanguageCode(english: to) else { return nil }
+      let core = splitOuterWhitespace(text).core
+      guard !core.isEmpty, core.utf8.count <= 450 else { return nil }
+      let source: String
+      if let code = myMemoryLanguageCode(english: from) { source = code }
+      else {
+        let hasHan = core.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        source = hasHan ? "zh" : (target == "zh" ? "it" : "en")
+      }
+      guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+      components.queryItems = [.init(name: "q", value: core),
+        .init(name: "langpair", value: "\(source)|\(target)")]
+      guard let finalURL = components.url else { return nil }
+      var request = URLRequest(url: finalURL)
+      request.setValue("application/json", forHTTPHeaderField: "Accept")
+      request.timeoutInterval = 30
+      return request
+    }
+    guard isValidKey(key) else { return nil }
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    if config.mode == .microsoftTranslate {
+      guard let target = microsoftLanguageCode(english: to) else { return nil }
+      let core = splitOuterWhitespace(text).core
+      guard !core.isEmpty, core.utf8.count <= 24_000,
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+        let data = try? JSONSerialization.data(withJSONObject: [["Text": core]])
+      else { return nil }
+      var query: [URLQueryItem] = [.init(name: "api-version", value: "3.0"),
+        .init(name: "to", value: target)]
+      if let source = microsoftLanguageCode(english: from) {
+        query.append(.init(name: "from", value: source))
+      }
+      components.queryItems = query
+      guard let finalURL = components.url else { return nil }
+      request.url = finalURL
+      request.setValue(key, forHTTPHeaderField: "Ocp-Apim-Subscription-Key")
+      let region = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !region.isEmpty && region.lowercased() != "global" {
+        request.setValue(region, forHTTPHeaderField: "Ocp-Apim-Subscription-Region")
+      }
+      request.httpBody = data
+      request.timeoutInterval = 30
+      return request
+    }
+    if config.mode == .deepL || config.mode == .baiduTranslate {
+      // Form-encoded free tiers, mirroring the main app. Baidu's secret
+      // only signs (md5 appid+q+salt+secret); it is never sent.
+      let core = splitOuterWhitespace(text).core
+      guard !core.isEmpty, core.utf8.count <= 24_000 else { return nil }
+      request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+      if config.mode == .deepL {
+        guard let target = deepLLanguageCode(english: to, source: false) else { return nil }
+        var fields: [(String, String)] = [("text", core), ("target_lang", target)]
+        if let source = deepLLanguageCode(english: from, source: true) {
+          fields.append(("source_lang", source))
+        }
+        request.setValue("DeepL-Auth-Key \(key)", forHTTPHeaderField: "Authorization")
+        request.httpBody = formEncoded(fields)
+      } else {
+        let appid = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !appid.isEmpty, let target = baiduLanguageCode(english: to) else { return nil }
+        let source = baiduLanguageCode(english: from) ?? "auto"
+        let salt = String(Int(Date().timeIntervalSince1970 * 1000))
+        let sign = md5Hex(appid + core + salt + key)
+        request.httpBody = formEncoded([("q", core), ("from", source), ("to", target),
+          ("appid", appid), ("salt", salt), ("sign", sign)])
+      }
+      request.timeoutInterval = 30
+      return request
+    }
+    guard let body = requestBody(config: config, text: text, from: from, to: to),
+      let data = try? JSONSerialization.data(withJSONObject: body)
+    else { return nil }
     switch config.mode {
     case .gemini, .googleTranslate:
       request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
@@ -579,6 +765,8 @@ enum KeyboardCore {
       request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
     case .responses, .chat, .localChat:
       request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+    case .myMemory, .microsoftTranslate, .deepL, .baiduTranslate:
+      return nil
     }
     request.httpBody = data
     request.timeoutInterval = 30
@@ -590,6 +778,15 @@ enum KeyboardCore {
   // Returns the trimmed translation, or nil for any malformed, refused,
   // truncated or non-text response. Never surfaces raw server text.
   static func parseTranslation(mode: KeyboardProviderMode, data: Data) -> String? {
+    if mode == .microsoftTranslate {
+      guard let rows = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
+        rows.count == 1,
+        let text = (rows.first?["translations"] as? [[String: Any]])?.first?["text"] as? String,
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        text.utf8.count <= 512_000
+      else { return nil }
+      return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     guard let object = try? JSONSerialization.jsonObject(with: data),
       let j = object as? [String: Any]
     else { return nil }
@@ -600,6 +797,10 @@ enum KeyboardCore {
     case .claude: pieces = claudePieces(j)
     case .gemini: pieces = geminiPieces(j)
     case .googleTranslate: pieces = googlePieces(j)
+    case .myMemory: pieces = myMemoryPieces(j)
+    case .deepL: pieces = deepLPieces(j)
+    case .baiduTranslate: pieces = baiduPieces(j)
+    case .microsoftTranslate: pieces = nil
     }
     guard let pieces else { return nil }
     let result = pieces.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -670,6 +871,42 @@ enum KeyboardCore {
       pieces.append(value)
     }
     return pieces
+  }
+
+  private static func myMemoryPieces(_ j: [String: Any]) -> [String]? {
+    let status = (j["responseStatus"] as? NSNumber)?.intValue
+      ?? Int(j["responseStatus"] as? String ?? "")
+    guard status == nil || status == 200,
+      let text = (j["responseData"] as? [String: Any])?["translatedText"] as? String
+    else { return nil }
+    let decoded = googleDecodeEntities(text)
+    guard !decoded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      decoded.utf8.count <= 512_000
+    else { return nil }
+    return [decoded]
+  }
+
+  private static func deepLPieces(_ j: [String: Any]) -> [String]? {
+    guard let rows = j["translations"] as? [[String: Any]], rows.count == 1,
+      let text = rows[0]["text"] as? String,
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      text.utf8.count <= 512_000
+    else { return nil }
+    return [text]
+  }
+
+  private static func baiduPieces(_ j: [String: Any]) -> [String]? {
+    if let code = j["error_code"] as? String, !code.isEmpty { return nil }
+    guard let rows = j["trans_result"] as? [[String: Any]], !rows.isEmpty else { return nil }
+    var parts: [String] = []
+    for row in rows {
+      guard let dst = row["dst"] as? String,
+        !dst.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        dst.utf8.count <= 512_000
+      else { return nil }
+      parts.append(dst)
+    }
+    return parts
   }
 
   private static func googlePieces(_ j: [String: Any]) -> [String]? {

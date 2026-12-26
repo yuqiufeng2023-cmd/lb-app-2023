@@ -11,6 +11,12 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 URL = 'https://github.com/usespeakeasy/VoiceActivityDetector.git'
 REVISION = 'af2a72a72542a18d88668e74063c08bfffad53cf'
+WHISPER_URL = 'https://github.com/argmaxinc/argmax-oss-swift.git'
+WHISPER_REVISION = 'a2e6e622cb6d26dda8df9f3182bd72575432e655'
+WHISPER_VERSION = '1.2.0'
+ARGUMENT_PARSER_URL = 'https://github.com/apple/swift-argument-parser.git'
+ARGUMENT_PARSER_REVISION = '6a52f3251125d74daf04fcbd5e6f08a75d074382'
+ARGUMENT_PARSER_VERSION = '1.8.2'
 LOCK = 'LinguaBridge.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
 PROJECT = 'LinguaBridge.xcodeproj/project.pbxproj'
 
@@ -76,8 +82,13 @@ def parse_project(text):
 def check(root=ROOT, checkout=None):
     lock = json.loads((root / LOCK).read_text())
     require(lock.get('version') in (2, 3), 'Unexpected package lock schema')
-    require(lock.get('pins') == [{'identity': 'voiceactivitydetector', 'kind': 'remoteSourceControl',
-                                 'location': URL, 'state': {'revision': REVISION}}], 'Dependency graph differs from reviewed pin')
+    require(lock.get('pins') == [
+        {'identity': 'argmax-oss-swift', 'kind': 'remoteSourceControl',
+         'location': WHISPER_URL, 'state': {'revision': WHISPER_REVISION, 'version': WHISPER_VERSION}},
+        {'identity': 'swift-argument-parser', 'kind': 'remoteSourceControl',
+         'location': ARGUMENT_PARSER_URL, 'state': {'revision': ARGUMENT_PARSER_REVISION, 'version': ARGUMENT_PARSER_VERSION}},
+        {'identity': 'voiceactivitydetector', 'kind': 'remoteSourceControl',
+         'location': URL, 'state': {'revision': REVISION}}], 'Dependency graph differs from reviewed pin')
     expected_entitlements = {
         'LinguaBridge/RegionCapture.entitlements': {
             'com.apple.security.application-groups': ['$(REGION_CAPTURE_GROUP)'],
@@ -122,26 +133,33 @@ def check(root=ROOT, checkout=None):
         require(attrs[key]['SystemCapabilities'][capability].get('enabled') == '1', 'App Groups capability disabled')
     remotes = [key for key, value in objects.items() if value.get('isa') == 'XCRemoteSwiftPackageReference']
     locals_ = [key for key, value in objects.items() if value.get('isa') == 'XCLocalSwiftPackageReference']
-    require(len(remotes) == 1 and len(locals_) == 1, 'Unexpected package graph')
+    require(len(remotes) == 2 and len(locals_) == 1, 'Unexpected package graph')
     references = project_object.get('packageReferences', [])
-    require(len(references) == 2 and set(references) == set(remotes + locals_), 'Unexpected package references')
-    package = obj(remotes[0], 'XCRemoteSwiftPackageReference')
-    require(package['repositoryURL'] == URL and package['requirement'] == {'kind':'revision','revision':REVISION}, 'Project pin mismatch')
+    require(len(references) == 3 and set(references) == set(remotes + locals_), 'Unexpected package references')
+    remote_by_url = {}
+    for key in remotes:
+        package = obj(key, 'XCRemoteSwiftPackageReference')
+        require(package['repositoryURL'] not in remote_by_url, 'Duplicate remote package')
+        remote_by_url[package['repositoryURL']] = (key, package)
+    require(set(remote_by_url) == {URL, WHISPER_URL}, 'Wrong remote package set')
+    require(remote_by_url[URL][1]['requirement'] == {'kind':'revision','revision':REVISION}, 'Project pin mismatch')
+    require(remote_by_url[WHISPER_URL][1]['requirement'] == {'kind':'exactVersion','version':WHISPER_VERSION}, 'WhisperKit pin mismatch')
     local_package = obj(locals_[0], 'XCLocalSwiftPackageReference')
     require(local_package.get('relativePath') == 'Vendor/COpus', 'Local package path mismatch')
     require((root / 'Vendor/COpus/Package.swift').is_file(), 'Vendored COpus package missing')
-    products = app['packageProductDependencies']; require(len(products) == 2, 'Main app package product mismatch')
+    products = app['packageProductDependencies']; require(len(products) == 3, 'Main app package product mismatch')
     require(not ext.get('packageProductDependencies') and not kb.get('packageProductDependencies') and not safari.get('packageProductDependencies') and not native.get('packageProductDependencies'), 'Unexpected non-app package dependency')
     by_product = {}
     for key in products:
         product = obj(key, 'XCSwiftPackageProductDependency')
         require(product['productName'] not in by_product, 'Duplicate package product')
         by_product[product['productName']] = (key, product)
-    require(set(by_product) == {'VoiceActivityDetector', 'COpus'}, 'Wrong product set')
-    require(by_product['VoiceActivityDetector'][1]['package'] == remotes[0], 'Wrong VoiceActivityDetector package')
+    require(set(by_product) == {'VoiceActivityDetector', 'COpus', 'WhisperKit'}, 'Wrong product set')
+    require(by_product['VoiceActivityDetector'][1]['package'] == remote_by_url[URL][0], 'Wrong VoiceActivityDetector package')
+    require(by_product['WhisperKit'][1]['package'] == remote_by_url[WHISPER_URL][0], 'Wrong WhisperKit package')
     require(by_product['COpus'][1]['package'] == locals_[0], 'Wrong COpus package')
     files = phase(app, 'PBXFrameworksBuildPhase')['files']
-    require(len(files) == 2 and {obj(key, 'PBXBuildFile').get('productRef') for key in files} == set(products), 'Wrong main app framework linkage')
+    require(len(files) == 3 and {obj(key, 'PBXBuildFile').get('productRef') for key in files} == set(products), 'Wrong main app framework linkage')
     require(phase(ext, 'PBXFrameworksBuildPhase')['files'] == [], 'Unexpected extension framework linkage')
     require(phase(kb, 'PBXFrameworksBuildPhase')['files'] == [], 'Unexpected keyboard framework linkage')
     require(source_names(app) == {p.name for p in (root/'LinguaBridge').glob('*.swift')}, 'App source membership mismatch')
@@ -202,11 +220,15 @@ def check(root=ROOT, checkout=None):
     require(source_names(native) == {p.name for p in (root/'NativeTests').glob('*.swift')} == {'ProductionModuleTests.swift'}, 'Native test source membership mismatch')
     if checkout is not None:
         checkouts = pathlib.Path(checkout)/'checkouts'
-        entries = list(checkouts.iterdir())
-        require(len(entries) == 1 and entries[0].name.lower() == 'voiceactivitydetector', 'Unexpected checkout graph')
-        git = lambda *args: subprocess.check_output(['git', '-C', str(entries[0]), *args], text=True, stderr=subprocess.STDOUT).strip()
-        require(git('rev-parse', 'HEAD') == REVISION, 'Checked-out commit differs from reviewed pin')
-        require(not git('status', '--porcelain', '--untracked-files=all'), 'Package checkout contains local modifications')
+        entries = {entry.name.lower(): entry for entry in checkouts.iterdir()}
+        expected_checkouts = {'voiceactivitydetector': REVISION, 'argmax-oss-swift': WHISPER_REVISION,
+                              'swift-argument-parser': ARGUMENT_PARSER_REVISION}
+        require(set(entries) == set(expected_checkouts), 'Unexpected checkout graph')
+        for name, revision in expected_checkouts.items():
+            git = lambda *args, entry=entries[name]: subprocess.check_output(
+                ['git', '-C', str(entry), *args], text=True, stderr=subprocess.STDOUT).strip()
+            require(git('rev-parse', 'HEAD') == revision, f'Checked-out commit differs from reviewed pin: {name}')
+            require(not git('status', '--porcelain', '--untracked-files=all'), f'Package checkout contains local modifications: {name}')
     print('Dependency pin, target membership and build settings verified' + ('; checkout verified' if checkout is not None else ' (static only)'))
 
 if __name__ == '__main__':

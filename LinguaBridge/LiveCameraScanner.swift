@@ -31,6 +31,14 @@ import AVFoundation
   @AppStorage(TranslationPreferences.sceneKey) private var translationScene = "general"
   @AppStorage(TranslationPreferences.glossaryKey) private var translationGlossary = ""
   @State private var offline = false
+  // Live overlay: recognized blocks auto-translated on-device (Apple
+  // offline, no key/no cost) and drawn over the original text.
+  struct LiveBlock: Identifiable, Equatable { let id: Int; let text: String; let bounds: CGRect }
+  @State private var liveBlocks: [LiveBlock] = []
+  @State private var liveCache: [String: String] = [:]
+  @State private var livePending: Set<String> = []
+  @State private var liveSeen: [String: Date] = [:]
+  @State private var liveBusy = false
   @StateObject private var appleTranslator = AppleFeatureTranslator()
   init(from: Language, to: Language, provider: Provider? = nil, localFirst: Bool = false,
        selected: @escaping (String) -> Void) {
@@ -90,15 +98,25 @@ import AVFoundation
             }
           }
         } else {
-          Text("将相机对准菜单或路牌，点击识别出的文字即可翻译选中区域。") .font(.footnote).padding(.horizontal)
+          Text("实时翻译中：中文自动覆盖原文。点击文字可看详情或用云端引擎。") .font(.footnote).padding(.horizontal)
           if permitted && !scannerLanguages.isEmpty && failure.isEmpty && phase == .active {
-            ScannerRepresentable(languages: scannerLanguages) { text in
-              recognized = text; translated = ""; message = ""
-              // Tapping recognized text translates immediately (Apple AI
-              // unavailable downgrades to Apple offline in translate()).
-              DispatchQueue.main.async { translate() }
-            } failed: { failure = $0 }
-              .id(scannerLanguages)
+            ZStack {
+              ScannerRepresentable(languages: scannerLanguages) { text in
+                recognized = text; translated = ""; message = ""
+                DispatchQueue.main.async { translate() }
+              } itemsChanged: { blocks in updateLiveBlocks(blocks) } failed: { failure = $0 }
+                .id(scannerLanguages)
+              ForEach(liveBlocks) { block in
+                if let zh = liveCache[block.text] {
+                  Text(zh).font(.system(size: max(11, min(22, block.bounds.height * 0.62)), weight: .semibold))
+                    .foregroundStyle(.black).multilineTextAlignment(.leading)
+                    .padding(.horizontal, 4).padding(.vertical, 2)
+                    .frame(width: max(block.bounds.width, 60), alignment: .leading)
+                    .background(Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 4))
+                    .position(x: block.bounds.midX, y: block.bounds.midY).allowsHitTesting(false)
+                }
+              }
+            }.allowsHitTesting(true)
           } else if !failure.isEmpty {
             ContentUnavailableView("实时相机不可用", systemImage: "camera.fill", description: Text(failure))
             if AVCaptureDevice.authorizationStatus(for: .video) == .denied,
@@ -110,6 +128,11 @@ import AVFoundation
           } else if phase != .active { Text("返回前台后继续扫描。") }
           else { ProgressView("检查相机权限…") }
         }
+      }.overlay(alignment: .topLeading) {
+        CameraBackExitBar(onBack: {
+          if !recognized.isEmpty { cancel(); recognized = ""; translated = ""; message = ""; refreshCamera() }
+          else { cancel(); dismiss() }
+        }, onExit: { cancel(); dismiss() }).padding(12)
       }.background { AppleFeatureTranslationHost(translator: appleTranslator) }
         .navigationTitle("实时相机翻译").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { cancel(); dismiss() } } }
@@ -123,7 +146,7 @@ import AVFoundation
           if value == .active { refreshAuthentication() }
           if value == .active, recognized.isEmpty { refreshCamera() }
         }
-        .onDisappear { cancel() }
+        .onDisappear { cancel(); liveBlocks = []; appleTranslator.cancel() }
         .task {
           refreshAuthentication()
           guard DataScannerViewController.isSupported else { refreshCamera(); return }
@@ -133,6 +156,42 @@ import AVFoundation
           guard !Task.isCancelled else { return }
           refreshCamera()
         }
+    }
+  }
+  private func updateLiveBlocks(_ blocks: [LiveBlock]) {
+    liveBlocks = blocks.filter { $0.text.count >= 2 }.prefix(14).map { $0 }
+    let now = Date()
+    for block in liveBlocks where liveCache[block.text] == nil && !livePending.contains(block.text) {
+      if let seen = liveSeen[block.text] {
+        // Stable for ~0.7s: translate once, cache by exact text.
+        if now.timeIntervalSince(seen) >= 0.7 { enqueueLive(block.text) }
+      } else {
+        liveSeen[block.text] = now
+        let text = block.text
+        Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(750))
+          if liveBlocks.contains(where: { $0.text == text }) { enqueueLive(text) }
+        }
+      }
+    }
+    if liveSeen.count > 300 { liveSeen = liveSeen.filter { liveCache[$0.key] != nil } }
+  }
+  private func enqueueLive(_ text: String) {
+    guard liveCache[text] == nil, !livePending.contains(text), phase == .active else { return }
+    livePending.insert(text)
+    Task { @MainActor in
+      while liveBusy { try? await Task.sleep(for: .milliseconds(120)) }
+      liveBusy = true
+      defer { liveBusy = false; livePending.remove(text) }
+      // Direction by script within the zh/it pair; otherwise page pair.
+      let cjk = text.unicodeScalars.filter { (0x4E00...0x9FFF).contains($0.value) }.count
+      let src = cjk >= 2 ? "zh-CN" : (fromID.hasPrefix("zh") || fromID == "auto" ? "it-IT" : fromID)
+      let dst = src == "zh-CN" ? "it-IT" : "zh-CN"
+      if let out = try? await appleTranslator.translate(text, from: src, to: dst),
+         !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if liveCache.count > 400 { liveCache.removeAll() }
+        liveCache[text] = out
+      }
     }
   }
   private func refreshCamera() {
@@ -176,7 +235,7 @@ import AVFoundation
     } else {
       do { key = provider.isAppleFoundationModels ? "" : try KeyStore.requireAvailableKey(provider) }
       catch { message = error.localizedDescription; return }
-      guard provider.isAppleFoundationModels || TranslationAPI.canAuthenticate(provider, key: key) else { message = "请先配置翻译引擎和密钥。"; return }
+      guard provider.isKeyless || TranslationAPI.canAuthenticate(provider, key: key) else { message = "请先配置翻译引擎和密钥。"; return }
     }
     let id = UUID()
     guard TranslationRunLease.shared.begin(.camera, id: id) else { message = "上次相机翻译仍在退出，请稍后重试。"; return }
@@ -191,10 +250,10 @@ import AVFoundation
           output = try await AuthorizedCloudTranslation(provider: provider, key: key, settings: settings).translate(
             input, from: src.english, to: dst.english, isCurrent: {
               operation == id && phase == .active && store.configurationWritable && captured == context
-            }, currentKey: { provider.isAppleFoundationModels ? "" : KeyStore.availableKey(provider) })
+            }, currentKey: { provider.isKeyless ? "" : KeyStore.availableKey(provider) })
         }
         guard operation == id, !Task.isCancelled, phase == .active, store.configurationWritable,
-          captured == context, localFirst || provider.appleAIUnavailable || provider.isAppleFoundationModels || KeyStore.matches(key, provider: provider) else { return }
+          captured == context, localFirst || provider.appleAIUnavailable || provider.isKeyless || KeyStore.matches(key, provider: provider) else { return }
         translated = output; resultContext = captured
         store.record(.init(original: input, translated: output, from: src.name, to: dst.name, model: provider.model, kind: .photo))
       } catch { if operation == id, !Task.isCancelled { message = error.localizedDescription } }
@@ -204,16 +263,37 @@ import AVFoundation
 @MainActor private struct ScannerRepresentable: UIViewControllerRepresentable {
   let languages: [String]
   let selected: (String) -> Void
+  let itemsChanged: ([LiveCameraScanner.LiveBlock]) -> Void
   let failed: (String) -> Void
   @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate {
     var parent: ScannerRepresentable
     var delivered = false
+    var items: [Int: LiveCameraScanner.LiveBlock] = [:]
+    var lastPublish = Date.distantPast
     init(_ parent: ScannerRepresentable) { self.parent = parent }
     func dataScanner(_ dataScanner: DataScannerViewController, didTapOn item: RecognizedItem) {
       guard !delivered, case .text(let value) = item else { return }
       let text = value.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !text.isEmpty, text.utf8.count <= 64_000 else { return }
       delivered = true; dataScanner.stopScanning(); parent.selected(text)
+    }
+    func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) { sync(allItems) }
+    func dataScanner(_ dataScanner: DataScannerViewController, didUpdate updatedItems: [RecognizedItem], allItems: [RecognizedItem]) { sync(allItems) }
+    func dataScanner(_ dataScanner: DataScannerViewController, didRemove removedItems: [RecognizedItem], allItems: [RecognizedItem]) { sync(allItems) }
+    private func sync(_ all: [RecognizedItem]) {
+      guard !delivered else { return }
+      var next: [Int: LiveCameraScanner.LiveBlock] = [:]
+      for item in all {
+        guard case .text(let value) = item else { continue }
+        let text = value.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count >= 2, text.utf8.count <= 2000 else { continue }
+        next[item.id] = .init(id: item.id, text: text, bounds: item.bounds)
+      }
+      items = next
+      // Throttle overlay updates; bounds move every frame otherwise.
+      guard Date().timeIntervalSince(lastPublish) >= 0.25 else { return }
+      lastPublish = Date()
+      parent.itemsChanged(Array(items.values).sorted { $0.bounds.minY < $1.bounds.minY })
     }
     func dataScanner(_ dataScanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
       delivered = true; dataScanner.stopScanning(); parent.failed("相机识别已中断，请关闭后重试。")

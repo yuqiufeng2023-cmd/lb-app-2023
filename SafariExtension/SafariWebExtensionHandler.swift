@@ -61,7 +61,10 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     var ready = false
     var status = shared?.string(forKey: "safariEngineStatus") ?? ""
     if let provider {
-      if case .key = KeyboardKeyReader.selection(for: provider) {
+      if provider.mode == .myMemory {
+        ready = true
+        status = "ready"
+      } else if case .key = KeyboardKeyReader.selection(for: provider) {
         ready = true
         status = "ready"
       } else if status.isEmpty || status == "ready" {

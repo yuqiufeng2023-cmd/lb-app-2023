@@ -1099,7 +1099,7 @@ extension ImageOCR {
         .init(id: i, text: o.text, x: o.box.x, y: o.box.y, width: o.box.width, height: o.box.height)
       }
       guard allowEmpty || !lines.isEmpty else { throw AppError(message: "未识别到文字") }
-      return lines
+      return OCRBlockGrouper.group(lines)
     }
   }
 }

@@ -55,6 +55,15 @@ enum TextDirection {
     return LockedDirectionPolicy.direction(sample, first: first, second: second, hypotheses: hypotheses)
   }
   static func up(_ text: String, local: Language, remote: Language, fallback: Bool) -> Bool {
+    // Script first: substantial CJK means the Chinese side regardless of
+    // recognizer confidence diluted by brand names/numbers; no CJK with
+    // Latin letters means the remote (Italian) side.
+    let scalars = Array(text.unicodeScalars)
+    let cjk = scalars.filter { (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value) }.count
+    let latin = scalars.filter { CharacterSet.letters.contains($0) && $0.value < 0x250 }.count
+    if local.id.hasPrefix("zh"), cjk >= 4, cjk * 3 >= latin { return true }
+    if remote.id.hasPrefix("zh"), cjk >= 4, cjk * 3 >= latin { return false }
+    if cjk == 0, latin >= 8 { return local.id.hasPrefix("zh") ? false : fallback }
     let recognizer = NLLanguageRecognizer()
     recognizer.processString(text)
     func code(_ id: String) -> String {
@@ -66,7 +75,7 @@ enum TextDirection {
     let b = code(remote.id)
     guard a != b, lang == a || lang == b else { return fallback }
     let confidence = recognizer.languageHypotheses(withMaximum: 3)[detected] ?? 0
-    guard confidence >= 0.65 else { return fallback }
+    guard confidence >= 0.45 else { return fallback }
     return lang == a
   }
 }
@@ -352,6 +361,22 @@ enum PhotoLanguagePolicy {
   }
 }
 
+// Always-visible back/exit pills for camera pages: the toolbar X was
+// missing when embedded and too small over photos, so users felt trapped
+// after translation. Material background keeps them readable on any image.
+@MainActor struct CameraBackExitBar: View {
+  let onBack: () -> Void
+  let onExit: () -> Void
+  var body: some View {
+    HStack(spacing: 10) {
+      Button(action: onBack) { Label("返回", systemImage: "chevron.left") }
+      Button(action: onExit) { Label("退出", systemImage: "xmark") }
+    }.font(.subheadline.weight(.semibold))
+      .buttonStyle(.borderedProminent).tint(.black.opacity(0.55))
+      .foregroundStyle(.white)
+  }
+}
+
 @MainActor struct ScreenshotView: View {
   @EnvironmentObject private var store: Store
   @Environment(\.dismiss) private var dismiss
@@ -469,9 +494,9 @@ enum PhotoLanguagePolicy {
               Image(systemName: "photo.on.rectangle").font(.title2)
               Text("相册").font(.caption)
             }
-          }.disabled(busy).accessibilityLabel("相册")
+          }.accessibilityLabel("相册")
           Spacer()
-          Button { showCamera = true } label: {
+          Button { cancel(); showCamera = true } label: {
             VStack(spacing: 4) {
               ZStack {
                 Circle().strokeBorder(Color.primary, lineWidth: 3).frame(width: 64, height: 64)
@@ -479,21 +504,21 @@ enum PhotoLanguagePolicy {
               }
               Text("快门").font(.caption)
             }
-          }.disabled(busy).accessibilityLabel("拍照")
+          }.accessibilityLabel("拍照")
           Spacer()
           HStack(spacing: 18) {
-            Button { showLiveCamera = true } label: {
+            Button { cancel(); showLiveCamera = true } label: {
               VStack(spacing: 4) {
                 Image(systemName: "viewfinder").font(.title3)
                 Text("实时").font(.caption2)
               }
-            }.disabled(busy).accessibilityLabel("实时相机")
+            }.accessibilityLabel("实时相机")
             Button { showOverlay.toggle() } label: {
               VStack(spacing: 4) {
                 Image(systemName: showOverlay ? "character.bubble.fill" : "character.bubble").font(.title3)
                 Text(showOverlay ? "译文" : "原文").font(.caption2)
               }
-            }.disabled(busy || translations.isEmpty)
+            }.disabled(translations.isEmpty)
               .accessibilityLabel("切换原文译文显示，当前显示\(showOverlay ? "译文" : "原文")")
           }
         }.padding(.horizontal, 24).padding(.vertical, 10)
@@ -525,6 +550,16 @@ enum PhotoLanguagePolicy {
               }
             }.padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
           }
+          VStack { HStack {
+            CameraBackExitBar(onBack: {
+              // Back: clear current result first, then leave the page.
+              if busy || image != nil || !result.isEmpty {
+                cancel(); regionMode = false; image = nil; source = ""; result = ""
+                lines = []; translations = [:]; showOverlay = false
+              } else if let onBack { cancel(); onBack() } else { cancel(); dismiss() }
+            }, onExit: { cancel(); onBack?(); dismiss() })
+            Spacer()
+          }; Spacer() }.padding(12).zIndex(10)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         if image != nil, !result.isEmpty, translations.isEmpty, !busy {
           HStack(spacing: 12) {
@@ -695,6 +730,14 @@ enum PhotoLanguagePolicy {
         // in-app imports translate automatically through the normal entry.
         .onChange(of: autoTranslateToken) { _, _ in attemptAutoTranslate() }
         .onChange(of: busy) { _, _ in attemptAutoTranslate() }
+        .task(id: busy) {
+          guard busy else { return }
+          try? await Task.sleep(for: .seconds(90))
+          if busy, !Task.isCancelled {
+            cancel()
+            error = "处理超时已自动取消，请重试或换一张图片。"
+          }
+        }
         .alert("提示", isPresented: Binding(get: { !error.isEmpty }, set: { if !$0 { error = "" } }))
       {
         Button("好", role: .cancel) { error = "" }
@@ -730,6 +773,7 @@ enum PhotoLanguagePolicy {
     up = TextDirection.up(source, local: local, remote: remote, fallback: up)
   }
   func cancel() {
+    appleTranslator.cancel()
     activeTranslationID = nil
     autoTranslateToken = nil
     requestID = UUID()
@@ -924,10 +968,10 @@ enum PhotoLanguagePolicy {
           positioned ? PositionedTranslation.payload(captured) : text, from: src.english,
           to: dst.english, custom: context.cloudSettings?.prompt ?? "", positioned: positioned,
           preferenceSnapshot: context.cloudSettings?.preferences, authorizePart: {
-            acceptsTranslation(context, id: id) && (p.isAppleFoundationModels || KeyStore.matches(key, provider: p))
+            acceptsTranslation(context, id: id) && (p.isKeyless || KeyStore.matches(key, provider: p))
           })
         guard acceptsTranslation(context, id: id) else { return }
-        guard p.isAppleFoundationModels || KeyStore.matches(key, provider: p) else { throw AppError(message: "密钥已变化或无法读取，旧译文未采用。") }
+        guard p.isKeyless || KeyStore.matches(key, provider: p) else { throw AppError(message: "密钥已变化或无法读取，旧译文未采用。") }
         let t: String
         if positioned {
           guard source == captured.map(\.text).joined(separator: "\n") else { return }
@@ -956,6 +1000,9 @@ enum PhotoLanguagePolicy {
   let session = AVCaptureSession()
   private let output = AVCapturePhotoOutput()
   private var configured = false
+  // Serialize start/stop: an async stop racing a later start left the
+  // session stopped with a black preview (album -> shutter).
+  private let sessionQueue = DispatchQueue(label: "photo-camera-session")
   var onCapture: ((UIImage) -> Void)?
   func start() {
     guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
@@ -971,16 +1018,12 @@ enum PhotoLanguagePolicy {
       session.commitConfiguration()
       configured = true
     }
-    if !session.isRunning {
-      let session = session
-      DispatchQueue.global(qos: .userInitiated).async { session.startRunning() }
-    }
+    let session = session
+    sessionQueue.async { if !session.isRunning { session.startRunning() } }
   }
   func stop() {
-    if session.isRunning {
-      let session = session
-      DispatchQueue.global(qos: .userInitiated).async { session.stopRunning() }
-    }
+    let session = session
+    sessionQueue.async { if session.isRunning { session.stopRunning() } }
   }
   func capture() {
     guard session.isRunning else { return }
@@ -996,19 +1039,20 @@ enum PhotoLanguagePolicy {
 
 @MainActor struct PhotoCameraPreview: UIViewRepresentable {
   let session: AVCaptureSession
-  func makeUIView(context: Context) -> UIView {
-    let view = UIView()
-    let layer = AVCaptureVideoPreviewLayer(session: session)
-    layer.videoGravity = .resizeAspectFill
-    view.layer.addSublayer(layer)
-    context.coordinator.layer = layer
+  final class PreviewView: UIView {
+    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+    var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+  }
+  func makeUIView(context: Context) -> PreviewView {
+    let view = PreviewView()
+    view.previewLayer.session = session
+    view.previewLayer.videoGravity = .resizeAspectFill
+    view.backgroundColor = .black
     return view
   }
-  func updateUIView(_ uiView: UIView, context: Context) {
-    context.coordinator.layer?.frame = uiView.bounds
+  func updateUIView(_ uiView: PreviewView, context: Context) {
+    if uiView.previewLayer.session !== session { uiView.previewLayer.session = session }
   }
-  func makeCoordinator() -> Coordinator { Coordinator() }
-  @MainActor final class Coordinator { var layer: AVCaptureVideoPreviewLayer? }
 }
 
 @MainActor struct PhotoCameraView: View {
@@ -1082,11 +1126,10 @@ enum PhotoLanguagePolicy {
       }.foregroundStyle(.white).padding(.horizontal, 24).padding(.bottom, 28)
       VStack {
         HStack {
-          Button { camera.stop(); onCancel() } label: {
-            Image(systemName: "xmark.circle.fill").font(.title2)
-          }.accessibilityLabel("取消")
+          CameraBackExitBar(onBack: { camera.stop(); onCancel() },
+                            onExit: { camera.stop(); onCancel() })
           Spacer()
-        }.foregroundStyle(.white).padding(20)
+        }.padding(16)
         Spacer()
       }
     }
@@ -1109,23 +1152,30 @@ enum PhotoLanguagePolicy {
   }
 }
 
+// One-tap install: the preset .shortcut (Take Screenshot -> automatic
+// screen translation, all parameters pre-wired) lives in the public repo;
+// shortcuts://import-shortcut opens the system add page directly, so the
+// user only taps Add. No manual action assembly.
+enum ShortcutInstall {
+  static var url: URL? {
+    var c = URLComponents()
+    c.scheme = "shortcuts"; c.host = "import-shortcut"
+    c.queryItems = [
+      URLQueryItem(name: "url", value: "https://raw.githubusercontent.com/yuqiufeng2023-cmd/lb-app-2023/main/Shortcuts/LinguaBridgeScreenshotTranslate.shortcut"),
+      URLQueryItem(name: "name", value: "截图翻译"),
+    ]
+    return c.url
+  }
+}
+
 struct ShortcutGuideView: View {
   var body: some View {
     List {
-      Section("在快捷指令 App 创建") {
-        if let url = URL(string: "shortcuts://create-shortcut") { Link("打开快捷指令 · 新建", destination: url) }
-        Text("1. 新建快捷指令，命名为截图翻译。")
-        Text("2. 添加系统操作：截屏（Take Screenshot）。")
-        Text("3. 搜索 AI 随身翻译，选择“自动翻译整屏截图”，将截屏作为图片参数。原来的“导入截图翻译”仍需手动确认。")
-        Text("4. 运行一次并完成系统授权。自动动作会按已选择的屏幕翻译设置提交 OCR 文字；可能产生费用。")
-      }
-      Section("备用方案") {
-        Text("如果快捷指令没有显示导入操作，可以手动截图保存到相册，再在 App 内选择截图。也可在快捷指令中使用打开 URL 操作进入截图页（不会自动导入图片）。")
-        Text("linguabridge://screenshot").textSelection(.enabled)
-        Button("复制打开地址") { UIPasteboard.general.string = "linguabridge://screenshot" }
-      }
-      Section("限制") {
-        Text("新建入口仅打开系统快捷指令编辑器，不能静默安装整套快捷指令。自动动作仍需要系统截屏步骤和权限。翻译结果在本 App 内显示；跨应用覆盖、自动返回原 App 尚未实现。")
+      Section {
+        if let url = ShortcutInstall.url {
+          Link(destination: url) { Label("安装快捷指令", systemImage: "bolt.fill") }
+        }
+        Text("设置已全部预置，点「安装快捷指令」后在系统页点「添加快捷指令」即可。")
       }
     }.navigationTitle("截图快捷指令")
   }
@@ -1228,6 +1278,20 @@ struct ShortcutGuideView: View {
   let image: UIImage
   let lines: [PositionedLine]
   let translations: [Int: String]
+  // Largest font whose wrapped lines fit the block height; never shrink
+  // a long translation onto one line.
+  static func overlayFontSize(text: String, width: CGFloat, height: CGFloat) -> CGFloat {
+    var size = max(9, min(28, height * 0.85))
+    while size > 8 {
+      let cjk = text.unicodeScalars.filter { (0x4E00...0x9FFF).contains($0.value) }.count
+      let charWidth = cjk * 2 > text.count ? size : size * 0.52
+      let perLine = max(1, Int(width / max(1, charWidth)))
+      let lines = max(1, Int(ceil(Double(text.count) / Double(perLine))))
+      if CGFloat(lines) * size * 1.25 <= height + size * 0.3 { break }
+      size -= 1
+    }
+    return size
+  }
   var body: some View {
     GeometryReader { geo in
       let ratio = min(
@@ -1240,10 +1304,10 @@ struct ShortcutGuideView: View {
           if let text = translations[line.id] {
             let width = max(1, CGFloat(line.width) * w)
             let height = max(1, CGFloat(line.height) * h)
-            Text(text).font(.system(size: max(4, height * 0.85), weight: .medium)).foregroundColor(
+            Text(text).font(.system(size: Self.overlayFontSize(text: text, width: width, height: height), weight: .medium)).foregroundColor(
               .black
-            ).lineLimit(1).minimumScaleFactor(0.15).textSelection(.enabled)
-              .frame(width: width, height: height).background(Color.white.opacity(0.96)).clipped()
+            ).lineLimit(nil).minimumScaleFactor(0.6).allowsHitTesting(false)
+              .frame(width: width, height: height, alignment: .topLeading).background(Color.white.opacity(0.97)).clipped()
               .position(x: CGFloat(line.x) * w + width / 2, y: CGFloat(line.y) * h + height / 2)
           }
         }
@@ -1714,10 +1778,10 @@ struct ExportedScreenshot: Transferable {
             }.pickerStyle(.segmented)
             Toggle("译文原位覆盖", isOn: $positioned).disabled(busy)
             if mode == .shortcut {
-              if let url = URL(string: "shortcuts://create-shortcut") {
-                Link(destination: url) { Label("一键添加快捷指令", systemImage: "bolt.fill") }
+              if let url = ShortcutInstall.url {
+                Link(destination: url) { Label("安装快捷指令", systemImage: "bolt.fill") }
               }
-              Text("添加后运行快捷指令截屏翻译，跳回本页自动识别，译文原位覆盖；长按译文可手动选字复制。")
+              Text("设置已全部预置，点「安装快捷指令」后在系统页点「添加快捷指令」即可。")
                 .font(.caption).foregroundStyle(.secondary)
               if pendingAutomatic != nil {
                 Button("放弃待翻译截图", role: .destructive) { discardPending() }.disabled(busy)
@@ -1767,7 +1831,15 @@ struct ExportedScreenshot: Transferable {
         }
         .navigationTitle(page == .file ? "" : (page?.title ?? "区域翻译")).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
-          if page == .region {
+          if page == .file && fileTask != nil {
+            HStack(spacing: 12) {
+              ProgressView()
+              Text(fileStatus.isEmpty ? "处理中…" : fileStatus).font(.subheadline).lineLimit(1)
+              Spacer()
+              Button("取消翻译", role: .destructive) { cancelFileTranslation() }
+                .buttonStyle(.borderedProminent)
+            }.padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
+          } else if page == .region {
             Button { showCaptureRegion = true } label: {
               Label("开始区域翻译", systemImage: "crop")
                 .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
@@ -1778,8 +1850,13 @@ struct ExportedScreenshot: Transferable {
         .toolbar {
           ToolbarItem(placement: .cancellationAction) {
             if page != nil {
-              Button { page = nil } label: { Label("模式", systemImage: "chevron.left") }
-                .disabled(busy || fileTask != nil)
+              Button {
+                // Never trap the user on a running file/screen task:
+                // back cancels the work first, then returns to modes.
+                if fileTask != nil { cancelFileTranslation() }
+                if busy { cancel() }
+                page = nil
+              } label: { Label("模式", systemImage: "chevron.left") }
             }
           }
         }

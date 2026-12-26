@@ -2630,7 +2630,7 @@ private final class LiveViewLifetime: ObservableObject {
     let selectedPlayback = !useFixedLanguage && playback
     let prompt = custom, reconnect = !useFixedLanguage && autoReconnect
     let textProvider = store.current
-    guard let textKey = useFixedLanguage ? (textProvider.isAppleFoundationModels ? "" : KeyStore.availableKey(textProvider)) : Optional("") else {
+    guard let textKey = useFixedLanguage ? (textProvider.isKeyless ? "" : KeyStore.availableKey(textProvider)) : Optional("") else {
       error = "无法安全读取文字翻译服务密钥，请检查钥匙串及配置恢复状态。"; return
     }
     let sourceLanguage = from(up), targetLanguage = to(up)
@@ -2835,7 +2835,7 @@ private final class LiveViewLifetime: ObservableObject {
         enabled: interpreterAutoTranslate, active: autoKey(up: up).active, busy: typingBusy,
         composing: draftComposing, mismatch: !draftWarning.isEmpty) else { return }
     } else if draftPreview == captured && draftPreviewRoute == route &&
-      (store.current.isAppleFoundationModels || KeyStore.matchesFingerprint(draftPreviewCredential, provider: store.current)) {
+      (store.current.isKeyless || KeyStore.matchesFingerprint(draftPreviewCredential, provider: store.current)) {
       cancelEditing()
       if store.autoSpeak { speech.speak(typedTarget, locale: to(up).id) }
       return
@@ -2870,12 +2870,12 @@ private final class LiveViewLifetime: ObservableObject {
           text, from: sourceLanguage.english, to: targetLanguage.english, custom: prompt,
           preferenceSnapshot: route.cloudSettings?.preferences, authorizePart: {
             typingID == id && !Task.isCancelled && phase != .background && route.permits(current: typedRoute) &&
-              (!automatic || (editing == (up ? .local : .remote) && !draftComposing && draftSnapshot(up: up) == captured)) && (p.isAppleFoundationModels || KeyStore.matches(key, provider: p))
+              (!automatic || (editing == (up ? .local : .remote) && !draftComposing && draftSnapshot(up: up) == captured)) && (p.isKeyless || KeyStore.matches(key, provider: p))
           })
         }
         guard typingID == id, !Task.isCancelled, route.permits(current: typedRoute),
           !automatic || (editing == (up ? .local : .remote) && !draftComposing && draftSnapshot(up: up) == captured) else { return }
-        guard p.isAppleFoundationModels || KeyStore.matches(key, provider: p) else { throw AppError(message: "密钥已变化或无法读取，旧译文未采用。") }
+        guard p.isKeyless || KeyStore.matches(key, provider: p) else { throw AppError(message: "密钥已变化或无法读取，旧译文未采用。") }
         typedTarget = result
         if automatic { draftPreview = captured; draftPreviewRoute = route; draftPreviewCredential = KeyStore.fingerprint(key); draftBaseline = captured.input }
         store.record(.init(original: text, translated: result, from: sourceLanguage.name,
@@ -2992,6 +2992,8 @@ private final class LiveViewLifetime: ObservableObject {
     let micVisible = editing == nil && (!embedded || localSide)
     let favorite = !activeOrLaunching && favoriteEntry(localSide: localSide)?.starred == true
     return VStack(alignment: .leading, spacing: 6) {
+      // 180° flips only the caption text; controls/mic below stay upright.
+      VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 4) {
         Text(lang.name).font(.headline)
         Text(isEditing ? (lang.id.hasPrefix("it") ? "Testo" : "输入") : (autoDisplay ? (lang.id.hasPrefix("it") ? "Sottotitoli" : "双向字幕") : (lang.id.hasPrefix("it") ? (isSource ? "Originale" : "Traduzione") : (isSource ? "原文" : "译文"))))
@@ -3064,6 +3066,8 @@ private final class LiveViewLifetime: ObservableObject {
           .onDisappear { pendingCaptionScroll.removeValue(forKey: localSide); lastCaptionScroll.removeValue(forKey: localSide) }
         }
       }
+      }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .rotationEffect(.degrees(!localSide && flip && !isEditing ? 180 : 0))
       Spacer(minLength: 0)
       ZStack {
         HStack(spacing: 2) {
@@ -3115,7 +3119,6 @@ private final class LiveViewLifetime: ObservableObject {
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22))
       .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.secondary.opacity(0.13)))
-      .rotationEffect(.degrees(!localSide && flip && !isEditing ? 180 : 0))
       // Swipe down from the top of the editing panel cancels typing
       // (no big cancel button); composing text is never discarded.
       .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { value in

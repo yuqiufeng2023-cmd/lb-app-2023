@@ -398,7 +398,22 @@ enum KeyboardRevocationBarrierPolicy {
     let loadedConfiguration = Result { try Self.loadConfiguration() }
     let original = (try? loadedConfiguration.get()) ?? .starter
     let p = original.providers
-    let initial = (p.isEmpty ? Provider.presets : p).map { $0.migratingRetiredModel() }
+    var initial = (p.isEmpty ? Provider.presets : p).map { $0.migratingRetiredModel() }
+    // One-time seed of free engines for existing installs so every page's
+    // engine picker can select them; deleting one later is respected.
+    if !p.isEmpty, !UserDefaults.standard.bool(forKey: "freeEnginesSeededV1") {
+      UserDefaults.standard.set(true, forKey: "freeEnginesSeededV1")
+      if !initial.contains(where: { $0.mode == .microsoftTranslate }) { initial.append(Provider.microsoftPreset) }
+      if !initial.contains(where: { $0.mode == .googleTranslate }) { initial.append(Provider.googleTranslatePreset) }
+    }
+    // V2 seed: DeepL / Baidu free tiers added later; separate flag so
+    // installs that already seeded V1 (and may have deleted some of
+    // those engines) only gain the two new ones.
+    if !p.isEmpty, !UserDefaults.standard.bool(forKey: "freeEnginesSeededV2") {
+      UserDefaults.standard.set(true, forKey: "freeEnginesSeededV2")
+      if !initial.contains(where: { $0.mode == .deepL }) { initial.append(Provider.deepLPreset) }
+      if !initial.contains(where: { $0.mode == .baiduTranslate }) { initial.append(Provider.baiduPreset) }
+    }
     configuration = original
     let savedID = UUID(uuidString: UserDefaults.standard.string(forKey: "active") ?? "")
     active = initial.first(where: { $0.id == savedID })?.id ?? initial[0].id
@@ -804,7 +819,12 @@ enum KeyboardRevocationBarrierPolicy {
     // second: a configuration is published only with a verified mirror
     // version, so it can never pair a stale mirror with a new endpoint.
     let generation = Self.nextKeyboardGeneration()
-    let versions = KeyStore.remirrorAllKeys(providers: providers, generation: generation)
+    var versions = KeyStore.remirrorAllKeys(providers: providers, generation: generation)
+    // Keyless free engines have no mirror; publish a synthetic version so
+    // keyboard/plugin catalogs include them (no secret exists to mirror).
+    for candidate in providers where candidate.isMyMemory {
+      versions[candidate.id] = Provider.myMemoryID.uuidString
+    }
     Self.recordEverMirroredProviderIDs(providers.map(\.id))
     let provider = current
     let appleOffline = UserDefaults.standard.bool(forKey: "textAppleOfflineV110")
@@ -1713,9 +1733,11 @@ struct TranslationStatusView: View {
       // height); the page still scrolls for keyboard/long text.
       let cardHeight = max(190, (geo.size.height - 232) / 2)
       VStack(alignment: .leading, spacing: 10) {
-        // Translation on top (no page title); 180° flips this card for the
-        // person opposite.
+        // Translation on top (no page title); 180° flips only the text
+        // area for the person opposite. The action row below stays
+        // upright in place so its icons never invert.
         TranslationCard(height: cardHeight) { VStack(alignment: .leading, spacing: 10) {
+          VStack(alignment: .leading, spacing: 10) {
           Text(target.name + (resultEngine.isEmpty ? "" : " · " + resultEngine)).font(.caption).foregroundStyle(.secondary)
           if !qualityWarning.isEmpty { Text(qualityWarning).font(.caption).foregroundStyle(.orange) }
           if busy {
@@ -1735,6 +1757,8 @@ struct TranslationStatusView: View {
               .frame(maxWidth: .infinity, alignment: .topLeading) }
           }
           if !busy && !progress.isEmpty { Text(progress).font(.caption).foregroundStyle(.orange) }
+          }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .rotationEffect(.degrees(flipResult ? 180 : 0))
           HStack(spacing: 22) {
             Button { speech.error = ""; speech.speak(result, locale: target.id) } label: { Image(systemName: "speaker.wave.2") }
               .accessibilityLabel("朗读译文").disabled(result.isEmpty)
@@ -1749,7 +1773,7 @@ struct TranslationStatusView: View {
             Button("多模型对比") { openComparison() }.font(.footnote)
               .disabled(busy || result.isEmpty || source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || resolvedSource?.id == targetID)
           }.foregroundStyle(Color.indigo)
-        } }.rotationEffect(.degrees(flipResult ? 180 : 0))
+        } }
         // Middle, row 1: language choice (source may be automatic).
         LanguageSelectionBar(swapDisabled: sourceComposing || resolvedSource == nil || resolvedSource?.id == targetID, onSwap: {
             guard let actual = resolvedSource, actual.id != targetID else { return }
@@ -2031,11 +2055,11 @@ struct TranslationStatusView: View {
           let key = p.isAppleFoundationModels ? "" : try KeyStore.requireAvailableKey(p)
           translated = try await TranslationAPI(provider: p, key: key).translate(input, from: src, to: to.english,
             custom: custom, preferenceSnapshot: captured.cloudSettings?.preferences, authorizePart: {
-            accepts(captured, id: id) && (p.isAppleFoundationModels || KeyStore.matches(key, provider: p))
+            accepts(captured, id: id) && (p.isKeyless || KeyStore.matches(key, provider: p))
           }, progress: { n, total in
             if accepts(captured, id: id) { progress = "正在翻译第 \(n)/\(total) 段" }
           }, preview: update)
-          guard p.isAppleFoundationModels || KeyStore.matches(key, provider: p) else { throw AppError(message: "密钥已变化或无法读取，旧译文未采用。") }
+          guard p.isKeyless || KeyStore.matches(key, provider: p) else { throw AppError(message: "密钥已变化或无法读取，旧译文未采用。") }
           model = p.model
         }
         guard accepts(captured, id: id) else { return }
@@ -2183,7 +2207,7 @@ struct TranslationStatusView: View {
         // centered in the original box. There is no separate dual-screen
         // mode: the 180° button is that mode.
         ZStack(alignment: .bottom) {
-          panel(up: false).rotationEffect(.degrees(flip && editingSide != .remote ? 180 : 0))
+          panel(up: false)
           if !typing { mic(up: false, large: false).padding(.bottom, 10) }
         }.frame(maxHeight: editingSide == .local ? 70 : .infinity).layoutPriority(editingSide == .remote ? 1 : 0)
         if !typing {
@@ -2530,7 +2554,7 @@ struct TranslationStatusView: View {
         .frame(width: typing ? 48 : 62, height: typing ? 48 : 62).foregroundColor(.white)
         .background(active ? Color.red : accent, in: Circle())
         .overlay(Circle().strokeBorder(.white.opacity(0.5), lineWidth: 2))
-        .rotationEffect(.degrees(!up && flip && !sends ? 180 : 0))
+        // Mic icon stays upright even when the caption text is flipped.
     }.disabled(
       typing ? (!sends || locked || draftComposing || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) :
         (continuous ? (captureClosing || directionUp != up) : (busy || starting || pending != nil || (speech.recording && directionUp != up)))
@@ -2840,6 +2864,9 @@ struct TranslationStatusView: View {
     let accumulated = captionBuffer.sideText(localSide: up)
     let captionFont = Font.system(size: SafeNumericPreference.font(fontSize), weight: .medium)
     return VStack(spacing: 5) {
+      // 180° flips only the caption text for the person opposite; the
+      // icon row below stays upright in place.
+      VStack(spacing: 5) {
       if editing {
         // Swipe down on this header cancels editing (the draft is kept);
         // there is no separate close button.
@@ -2934,6 +2961,8 @@ struct TranslationStatusView: View {
           }
         }.frame(maxHeight: .infinity)
       }
+      }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .rotationEffect(.degrees(!up && flip && !editing ? 180 : 0))
       if !typing {
         HStack(spacing: 2) {
           Button { beginEditing(up: up) } label: {
@@ -3020,7 +3049,7 @@ struct TranslationStatusView: View {
         custom: preferences, contextSource: context?.source ?? "", contextTranslation: context?.target ?? "",
         preferenceSnapshot: route.cloudSettings?.preferences,
         earlierContext: context?.earlier, spokenSegment: context != nil, authorizePart: {
-          visible && scenePhase != .background && requestID == id && route.permits(current: interpreterRoute) && !Task.isCancelled && (p.isAppleFoundationModels || KeyStore.matches(key, provider: p)) &&
+          visible && scenePhase != .background && requestID == id && route.permits(current: interpreterRoute) && !Task.isCancelled && (p.isKeyless || KeyStore.matches(key, provider: p)) &&
             (loop == nil || loop == loopID) && (editorSnapshot == nil || (editingSide == (up ? .local : .remote) && !draftComposing && editorSnapshot == draftSnapshot(up: up)))
         }, progress: { part, total in
           if visible, scenePhase != .background, requestID == id, (offline == appleOffline || offline), route.permits(current: interpreterRoute), !Task.isCancelled { translationProgress = "正在翻译第 \(part)/\(total) 段" }
@@ -3029,7 +3058,7 @@ struct TranslationStatusView: View {
       guard InterpreterOfflinePolicy.permits(capturedOffline: offline, currentOffline: appleOffline || store.current.appleAIUnavailable, active: visible && scenePhase != .background), !Task.isCancelled, requestID == id, loop == nil || loop == loopID,
         route.permits(current: interpreterRoute),
         editorSnapshot == nil || (editingSide == (up ? .local : .remote) && !draftComposing && editorSnapshot == draftSnapshot(up: up)) else { return false }
-      guard offline || p.isAppleFoundationModels || KeyStore.matches(key, provider: p) else { throw AppError(message: "密钥已变化或无法读取，旧译文未采用。") }
+      guard offline || p.isKeyless || KeyStore.matches(key, provider: p) else { throw AppError(message: "密钥已变化或无法读取，旧译文未采用。") }
       if editorSnapshot != nil { draftPreviewCredential = offline ? nil : KeyStore.fingerprint(key) }
       if editorSnapshot != nil {
         captionBuffer.setProvisionalTranslated(result, requestID: id)

@@ -87,7 +87,7 @@ final class NativeDeadlineReply<Value: Sendable>: @unchecked Sendable {
 
 struct Provider: Codable, Identifiable, Equatable, Sendable {
   enum Mode: String, Codable, CaseIterable, Sendable {
-    case responses, chat, localChat, gemini, claude, googleTranslate, appleFoundationModels
+    case responses, chat, localChat, gemini, claude, googleTranslate, appleFoundationModels, myMemory, microsoftTranslate, deepL, baiduTranslate
     // Historical scope identifiers are frozen, never derived from translated UI labels.
     var legacyIdentifier: String {
       switch self {
@@ -98,6 +98,10 @@ struct Provider: Codable, Identifiable, Equatable, Sendable {
       case .claude: return "Claude 原生 Messages"
       case .googleTranslate: return "Google Cloud Translation"
       case .appleFoundationModels: return "苹果AI（免费·端侧）"
+      case .myMemory: return "MyMemory（免费·免Key）"
+      case .microsoftTranslate: return "微软翻译（免费额度·需Key）"
+      case .deepL: return "DeepL（免费额度·需Key）"
+      case .baiduTranslate: return "百度翻译（免费额度·需Key）"
       }
     }
     var displayName: String { legacyIdentifier }
@@ -132,10 +136,50 @@ struct Provider: Codable, Identifiable, Equatable, Sendable {
     .init(name: "LM Studio", base: "http://192.168.1.100:1234/v1", model: "", mode: .localChat)
   }
   static var googleTranslatePreset: Provider {
-    .init(name: "Google 翻译", base: "https://translation.googleapis.com/language/translate", model: "nmt", mode: .googleTranslate)
+    .init(name: "Google 翻译（免费额度·需Key）", base: "https://translation.googleapis.com/language/translate", model: "nmt", mode: .googleTranslate)
   }
   static var claudePreset: Provider {
     .init(name: "Claude", base: "https://api.anthropic.com/v1", model: "", mode: .claude)
+  }
+  // Free no-key engine (MyMemory translation memory): frozen id like the
+  // Apple preset so feature selections resolve to one copy and Settings
+  // never offers a duplicate. No credential is ever stored for it.
+  static let myMemoryID = UUID(uuidString: "A11E0000-0000-4000-8000-000000000002")!
+  static var myMemoryPreset: Provider {
+    .init(id: myMemoryID, name: "MyMemory（免费·免Key）",
+      base: "https://api.mymemory.translated.net", model: "mymemory", mode: .myMemory)
+  }
+  var isMyMemory: Bool { mode == .myMemory || id == Self.myMemoryID }
+  // Engines that must never require or store an API key.
+  var isKeyless: Bool { isAppleFoundationModels || isMyMemory }
+  // Free-quota presets (key required, provider free tier).
+  static var groqPreset: Provider {
+    .init(name: "Groq（免费额度·需Key）", base: "https://api.groq.com/openai/v1",
+      model: "llama-3.3-70b-versatile", mode: .chat)
+  }
+  // Azure Translator free tier (2M chars/month). The model field stores
+  // the Azure region ("global" for a global resource); Settings explains.
+  static var microsoftPreset: Provider {
+    .init(name: "微软翻译（免费额度·需Key）",
+      base: "https://api.cognitive.microsofttranslator.com", model: "global",
+      mode: .microsoftTranslate)
+  }
+  // DeepL API Free tier (500k chars/month); free keys end in ":fx" and
+  // must use api-free.deepl.com. The model field is unused ("free").
+  static var deepLPreset: Provider {
+    .init(name: "DeepL（免费额度·需Key）",
+      base: "https://api-free.deepl.com", model: "free", mode: .deepL)
+  }
+  // Baidu Translate free tier (1M chars/month). The model field stores
+  // the APP ID; the secret key stays in the Keychain and only signs
+  // requests (md5), it is never sent.
+  static var baiduPreset: Provider {
+    .init(name: "百度翻译（免费额度·需Key）",
+      base: "https://fanyi-api.baidu.com", model: "", mode: .baiduTranslate)
+  }
+  static var openRouterFreePreset: Provider {
+    .init(name: "OpenRouter 免费（需Key）", base: "https://openrouter.ai/api/v1",
+      model: "openrouter/free", mode: .chat)
   }
   // On-device Apple Foundation Models engine: no endpoint, no API key, no
   // per-request cost. The identifier is frozen so feature-engine selections
@@ -211,6 +255,10 @@ struct Provider: Codable, Identifiable, Equatable, Sendable {
     }
     if mode == .gemini { return Self.geminiTextModelIssue(model) }
     if mode == .googleTranslate && !supportsGoogleNMT { return "Google 翻译请使用 NMT 模型" }
+    if mode == .myMemory && migratedModelID(model) != "mymemory" { return "MyMemory 模型固定为 mymemory" }
+    if mode == .baiduTranslate && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return "百度翻译请在模型字段填 APP ID，API Key 填密钥"
+    }
     if isOfficialOpenAIText { return Self.openAITextModelIssue(model) }
     return nil
   }
@@ -295,12 +343,16 @@ struct Provider: Codable, Identifiable, Equatable, Sendable {
   static let presets: [Provider] = [
     .init(name: "OpenAI", base: "https://api.openai.com/v1", model: "", mode: .responses),
     .init(
-      name: "Gemini", base: "https://generativelanguage.googleapis.com/v1beta", model: "",
+      name: "Gemini（免费额度·需Key）", base: "https://generativelanguage.googleapis.com/v1beta", model: "",
       mode: .gemini),
     .init(
       name: "DeepSeek", base: "https://api.deepseek.com/v1", model: "deepseek-flash", mode: .chat),
     .init(name: "OpenRouter", base: "https://openrouter.ai/api/v1", model: "", mode: .chat),
     claudePreset,
+    microsoftPreset,
+    googleTranslatePreset,
+    deepLPreset,
+    baiduPreset,
   ]
 }
 // Recheck at confirmation time: another iPad window may have changed the list.
@@ -1135,7 +1187,7 @@ enum CredentialLookupIssue: Equatable, Sendable {
       var versions: [UUID: String] = [:]
       LocalJSONStorage.shared.withTransaction {
         for p in providers {
-          if p.isAppleFoundationModels { continue }
+          if p.isKeyless { continue }
           switch lookupLocked(p) {
           case .found(let key, _):
             if case .mirrored(let version) = mirrorCredential(
@@ -1159,7 +1211,7 @@ enum CredentialLookupIssue: Equatable, Sendable {
       // Keychain for it. Re-signing can change the keychain access group,
       // and a lookup then fails with errSecMissingEntitlement (-34018),
       // which previously blocked the free engine entirely.
-      if p.isAppleFoundationModels { return .absent }
+      if p.isKeyless { return .absent }
       // Block ordinary credential use while a durable cross-store intent exists.
       // Errors checking the intent also fail closed (e.g. device locked).
       guard (try? LocalJSONStorage.shared.hasPendingCredentialIntent()) == false else { return .inaccessible(.pendingOrUnreadableIntent) }
@@ -1274,7 +1326,7 @@ enum CredentialLookupIssue: Equatable, Sendable {
           throw AppError(message: "存在无法解析的旧钥匙串项目，请检查并清理后再导出或导入备份")
         }
         for p in providers {
-          if p.isAppleFoundationModels { continue }
+          if p.isKeyless { continue }
           switch lookupLocked(p) {
           case .inaccessible(let issue), .invalid(let issue): throw issue.error
           case .found, .absent: break
@@ -1334,7 +1386,7 @@ enum CredentialLookupIssue: Equatable, Sendable {
     static func set(_ value: String, _ p: Provider, transactionID: UUID? = nil) throws {
       // Apple AI has no credential: saving/clearing it must not touch the
       // Keychain (a re-signed access group fails with -34018).
-      if p.isAppleFoundationModels { return }
+      if p.isKeyless { return }
       let q = query(p.id)
       if value.isEmpty {
         let s = deleteItem(q)
@@ -1599,6 +1651,10 @@ struct TranslationStreamAccumulator {
     let type = object["type"] as? String ?? ""
     switch mode {
     case .googleTranslate: throw AppError(message: "Google 翻译不使用流式接口")
+    case .myMemory: throw AppError(message: "MyMemory 不使用流式接口")
+    case .microsoftTranslate: throw AppError(message: "微软翻译不使用流式接口")
+    case .deepL: throw AppError(message: "DeepL 不使用流式接口")
+    case .baiduTranslate: throw AppError(message: "百度翻译不使用流式接口")
     case .appleFoundationModels: throw AppError(message: "苹果AI为端侧引擎，不使用流式接口")
     case .responses:
       if type == "error" || type == "response.failed" || type == "response.incomplete" || type.contains("refusal") {
@@ -1932,6 +1988,23 @@ struct TranslationAPI {
       guard c.scheme == "https", host.lowercased() == "translation.googleapis.com", (c.port ?? 443) == 443,
         c.percentEncodedPath == "/language/translate" else { return nil }
     }
+    if p.mode == .microsoftTranslate {
+      guard c.scheme == "https", host.lowercased() == "api.cognitive.microsofttranslator.com",
+        (c.port ?? 443) == 443, ["", "/translate"].contains(c.percentEncodedPath) else { return nil }
+    }
+    if p.mode == .deepL {
+      guard c.scheme == "https",
+        ["api-free.deepl.com", "api.deepl.com"].contains(host.lowercased()),
+        (c.port ?? 443) == 443, c.percentEncodedPath.isEmpty else { return nil }
+    }
+    if p.mode == .baiduTranslate {
+      guard c.scheme == "https", host.lowercased() == "fanyi-api.baidu.com",
+        (c.port ?? 443) == 443, c.percentEncodedPath.isEmpty else { return nil }
+    }
+    if p.mode == .myMemory {
+      guard c.scheme == "https", host.lowercased() == "api.mymemory.translated.net", (c.port ?? 443) == 443,
+        ["", "/get"].contains(c.percentEncodedPath) else { return nil }
+    }
     if p.mode == .localChat {
       guard localHost(host), c.scheme == "http" || c.scheme == "https" else { return nil }
     } else {
@@ -1955,14 +2028,14 @@ struct TranslationAPI {
     return String(scope.dropLast(p.mode.rawValue.count)) + p.mode.legacyIdentifier
   }
   static func canAuthenticate(_ p: Provider, key: String?) -> Bool {
-    if p.isAppleFoundationModels { return key == "" }
+    if p.isKeyless { return key == "" }
     guard let key, let root = endpoint(p), validKey(key) else { return false }
     if root.scheme == "http" { return p.mode == .localChat && key.isEmpty }
     if p.mode == .localChat { return localKeyIssue(key) == nil }
     return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
   static func shortCredentialWarning(_ p: Provider, key: String) -> String? {
-    guard p.mode != .localChat, !p.isAppleFoundationModels, !key.isEmpty, key.count < 8 else { return nil }
+    guard p.mode != .localChat, !p.isKeyless, !key.isEmpty, key.count < 8 else { return nil }
     return "此密钥较短，普通译文可能与密钥重合而被安全检查拦截；若服务商支持，请更换长随机密钥。不会降低回显保护。"
   }
   static func localKeyIssue(_ key: String) -> String? {
@@ -1992,12 +2065,26 @@ struct TranslationAPI {
     if provider.mode == .localChat, let issue = Self.localKeyIssue(key) {
       throw AppError(message: issue, recovery: .pause)
     }
-    if provider.mode != .localChat && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if provider.mode != .localChat && !provider.isKeyless
+      && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       throw AppError(message: "请先在设置中填写 API Key")
+    }
+    if provider.isMyMemory && !key.isEmpty {
+      throw AppError(message: "MyMemory（免费）无需 API Key，请清空该服务商的密钥", recovery: .pause)
     }
     var r = URLRequest(url: url)
     r.setValue("application/json", forHTTPHeaderField: "Accept")
-    if provider.mode == .gemini || provider.mode == .googleTranslate {
+    if provider.mode == .deepL {
+      r.setValue("DeepL-Auth-Key \(key)", forHTTPHeaderField: "Authorization")
+    } else if provider.mode == .baiduTranslate {
+      // No credential header: the secret only signs the form body.
+    } else if provider.mode == .microsoftTranslate {
+      r.setValue(key, forHTTPHeaderField: "Ocp-Apim-Subscription-Key")
+      let region = provider.model.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !region.isEmpty && region.lowercased() != "global" {
+        r.setValue(region, forHTTPHeaderField: "Ocp-Apim-Subscription-Region")
+      }
+    } else if provider.mode == .gemini || provider.mode == .googleTranslate {
       r.setValue(key, forHTTPHeaderField: "x-goog-api-key")
     } else if provider.mode == .claude {
       r.setValue(key, forHTTPHeaderField: "x-api-key")
@@ -2133,7 +2220,7 @@ struct TranslationAPI {
       throw AppError(message: "服务端返回错误，请检查模型和权限")
     }
     try Self.validateResponseSafety(json, key: key)
-    if body != nil && provider.mode != .localChat && recordsUsage {
+    if body != nil && provider.mode != .localChat && provider.mode != .myMemory && recordsUsage {
       await UsageLedger.shared.record(.parse(provider: provider.migratingRetiredModel(), json: json))
     }
     try Task.checkCancellation()
@@ -2235,6 +2322,13 @@ struct TranslationAPI {
   func models() async throws -> [String] {
     if provider.isAppleFoundationModels { return [AppleFoundationModelsEngine.modelID] }
     if provider.mode == .googleTranslate { return ["nmt"] }
+    if provider.mode == .myMemory { return ["mymemory"] }
+    if provider.mode == .microsoftTranslate { return ["global"] }
+    if provider.mode == .deepL { return ["free"] }
+    if provider.mode == .baiduTranslate {
+      let appid = provider.model.trimmingCharacters(in: .whitespacesAndNewlines)
+      return appid.isEmpty ? [] : [appid]
+    }
     if provider.mode == .gemini {
       var all = [String]()
       var totalBytes = 0
@@ -2571,6 +2665,48 @@ struct TranslationAPI {
         spokenSegment: spokenSegment, checkPermission: checkPermission, progress: progress,
         preview: preview)
     }
+    if provider.mode == .myMemory || provider.mode == .microsoftTranslate || provider.mode == .deepL || provider.mode == .baiduTranslate {
+      // No streaming endpoint: degrade to chunked requests with
+      // progressive preview of completed chunks.
+      if positioned {
+        let result = try await freePositioned(text, from: from, to: to)
+        try await checkPermission()
+        return result
+      }
+      let limit = provider.mode == .myMemory ? 450 : 4000
+      let parts = try Self.chunks(text, maximumBytes: limit)
+      guard parts.count <= 100 else { throw AppError(message: "分段超过 100 段，请缩短原文") }
+      var completed = [String]()
+      for (i, part) in parts.enumerated() {
+        try Task.checkCancellation()
+        await progress?(i + 1, parts.count)
+        if part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { completed.append(part); continue }
+        let prefix = String(part.prefix(while: { $0.isWhitespace }))
+        let suffix = String(part.reversed().prefix(while: { $0.isWhitespace }).reversed())
+        do {
+          if authorizePart != nil { try await checkPermission() }
+          let core = part.trimmingCharacters(in: .whitespacesAndNewlines)
+          let result: String
+          switch provider.mode {
+          case .myMemory: result = try await myMemoryTranslate(core, from: from, to: to)
+          case .microsoftTranslate: result = try await microsoftBatch([core], from: from, to: to)[0]
+          case .deepL: result = try await deepLTranslate(core, from: from, to: to)
+          default: result = try await baiduTranslate(core, from: from, to: to)
+          }
+          completed.append(prefix + result + suffix)
+        } catch {
+          if Task.isCancelled || error is CancellationError { throw CancellationError() }
+          if parts.count == 1 { throw error }
+          throw AppError(message: "第 \(i + 1)/\(parts.count) 段翻译失败：\(error.localizedDescription)。未自动重试。",
+            recovery: (error as? AppError)?.recovery == .pause ? .pause : .singleFailure)
+        }
+        if let preview { await preview(completed.joined()) }
+      }
+      let result = completed.joined()
+      guard key.isEmpty || !result.contains(key) else { throw AppError(message: "译文可能包含密钥，已拒绝保存", recovery: .pause) }
+      try await checkPermission()
+      return result
+    }
     if provider.mode == .googleTranslate {
       if positioned {
         let result = try await googlePositioned(text, from: from, to: to)
@@ -2792,6 +2928,328 @@ struct TranslationAPI {
     let translated = try await googleBatch(lines.map(\.text), from: from, to: to)
     return String(decoding: try JSONEncoder().encode(zip(lines, translated).map { Output(id: $0.0.id, translation: $0.1) }), as: UTF8.self)
   }
+  // MARK: - Free engines (MyMemory no-key, Microsoft/DeepL/Baidu free tiers)
+
+  static func myMemoryLanguage(_ language: String) -> String? {
+    guard let code = googleLanguage(language) else { return nil }
+    return code.hasPrefix("zh") ? "zh" : code
+  }
+  static func microsoftLanguage(_ language: String) -> String? {
+    guard let code = googleLanguage(language) else { return nil }
+    if code == "zh-CN" { return "zh-Hans" }
+    if code == "zh-TW" { return "zh-Hant" }
+    return code
+  }
+  private func freePositioned(_ text: String, from: String, to: String) async throws -> String {
+    struct Input: Decodable { let id: Int; let text: String }
+    struct Output: Encodable { let id: Int; let translation: String }
+    let lines = try JSONDecoder().decode([Input].self, from: Data(text.utf8))
+    guard !lines.isEmpty, lines.count <= 40, Set(lines.map(\.id)).count == lines.count else {
+      throw AppError(message: "位置翻译编号无效")
+    }
+    var translated: [String] = []
+    if provider.mode == .microsoftTranslate {
+      translated = try await microsoftBatch(lines.map(\.text), from: from, to: to)
+    } else {
+      for line in lines {
+        switch provider.mode {
+        case .deepL: translated.append(try await deepLTranslate(line.text, from: from, to: to))
+        case .baiduTranslate: translated.append(try await baiduTranslate(line.text, from: from, to: to))
+        default: translated.append(try await myMemoryTranslate(line.text, from: from, to: to))
+        }
+      }
+    }
+    return String(decoding: try JSONEncoder().encode(
+      zip(lines, translated).map { Output(id: $0.0.id, translation: $0.1) }), as: UTF8.self)
+  }
+  private func myMemoryTranslate(_ text: String, from: String, to: String) async throws -> String {
+    guard key.isEmpty else {
+      throw AppError(message: "MyMemory（免费）无需 API Key，请清空该服务商的密钥", recovery: .pause)
+    }
+    guard let target = Self.myMemoryLanguage(to) else {
+      throw AppError(message: "MyMemory 不支持所选译文语言，请改用其他引擎", recovery: .pause)
+    }
+    let source: String
+    if let code = Self.myMemoryLanguage(from) { source = code }
+    else if ["auto", "automatic", "the detected source language"].contains(from.lowercased()) {
+      // MyMemory needs an explicit pair; detect Han vs Latin, defaulting
+      // to the other side of the app's zh<->it pair.
+      let hasHan = text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+      source = hasHan ? "zh" : (target == "zh" ? "it" : "en")
+    } else {
+      throw AppError(message: "MyMemory 不支持所选原文语言，请改用其他引擎", recovery: .pause)
+    }
+    if source == target { return text }
+    let response = try await request("get", query: [
+      .init(name: "q", value: text),
+      .init(name: "langpair", value: "\(source)|\(target)"),
+    ])
+    let status = (response["responseStatus"] as? NSNumber)?.intValue
+      ?? Int(response["responseStatus"] as? String ?? "")
+    let translated = (response["responseData"] as? [String: Any])?["translatedText"] as? String
+    if status == 429 || translated?.uppercased().contains("QUERY LENGTH LIMIT") == true
+      || translated?.uppercased().contains("LIMIT") == true && status != 200 {
+      throw AppError(message: "MyMemory 免费额度已达上限（匿名约 5000 字符/天），请明天再试或改用其他引擎。",
+        recovery: .pause)
+    }
+    guard status == nil || status == 200, let translated,
+      !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      translated.utf8.count <= 512_000
+    else {
+      throw AppError(message: "MyMemory 免费翻译暂时不可用（可能已达免费限额或语言对不支持），请稍后重试或改用其他引擎。",
+        recovery: .pause)
+    }
+    return Self.googleDecodeEntities(translated)
+  }
+  private func microsoftBatch(_ texts: [String], from: String, to: String) async throws -> [String] {
+    guard let target = Self.microsoftLanguage(to), !texts.isEmpty, texts.count <= 40,
+      texts.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+      texts.reduce(0, { $0 + $1.utf8.count }) <= 24_000
+    else { throw AppError(message: "微软翻译仅支持已支持语种及有限长度文本") }
+    var query: [URLQueryItem] = [.init(name: "api-version", value: "3.0"),
+      .init(name: "to", value: target)]
+    if let source = Self.microsoftLanguage(from) {
+      query.append(.init(name: "from", value: source))
+    } else if !["auto", "automatic", "the detected source language"].contains(from.lowercased()) {
+      throw AppError(message: "微软翻译不支持所选原文语言")
+    }
+    // Azure expects a top-level JSON array; request() takes an object, so
+    // wrap via a raw call through makeRequest-compatible path below.
+    let response = try await microsoftRequest(query: query, texts: texts)
+    guard response.count == texts.count else {
+      throw AppError(message: "微软翻译返回的段数不完整")
+    }
+    return try response.map { item in
+      guard let translations = item["translations"] as? [[String: Any]],
+        let text = translations.first?["text"] as? String,
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        text.utf8.count <= 512_000, key.isEmpty || !text.contains(key)
+      else { throw AppError(message: "微软翻译未返回有效文字") }
+      return text
+    }
+  }
+  private func microsoftRequest(query: [URLQueryItem], texts: [String]) async throws -> [[String: Any]] {
+    try Task.checkCancellation()
+    var request = try makeRequest("translate", body: nil, query: query)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(
+      withJSONObject: texts.map { ["Text": $0] })
+    let data: Data
+    let response: URLResponse
+    do { (data, response) = try await jsonResponse(for: request) } catch let e as URLError {
+      if Task.isCancelled || e.code == .cancelled { throw CancellationError() }
+      throw AppError(message: "微软翻译网络请求失败，请检查网络后手动重试",
+        recovery: TranslationRecovery.network(e.code), code: .network(e.code))
+    }
+    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+    guard (200..<300).contains(status) else {
+      let hint = status == 429
+        ? "微软翻译免费额度或频率受限，请稍后重试或检查 Azure 免费层用量。"
+        : (status == 401 || status == 403
+          ? "请检查微软翻译密钥与区域（模型字段填区域，global 资源填 global）。"
+          : "请检查微软翻译密钥、区域与免费额度。")
+      throw AppError(message: "HTTP \(status)：\(hint)",
+        recovery: TranslationRecovery.response(response as? HTTPURLResponse, remoteError: nil, provider: provider),
+        code: .http(status))
+    }
+    guard data.count <= 8 * 1024 * 1024,
+      let json = try? JSONSerialization.jsonObject(with: data),
+      let rows = json as? [[String: Any]]
+    else { throw AppError(message: "微软翻译响应无效或过大") }
+    try Self.validateResponseSafety(rows, key: key)
+    return rows
+  }
+  // MARK: - DeepL / Baidu free tiers (form-encoded)
+
+  static func deepLLanguage(_ language: String, source: Bool) -> String? {
+    guard let code = googleLanguage(language) else { return nil }
+    switch code {
+    case "zh-CN": return source ? "ZH" : "ZH-HANS"
+    case "zh-TW": return source ? "ZH" : "ZH-HANT"
+    case "ur": return nil // DeepL has no Urdu.
+    default: return code.uppercased()
+    }
+  }
+  static func baiduLanguage(_ language: String) -> String? {
+    guard let code = googleLanguage(language) else { return nil }
+    switch code {
+    case "zh-CN": return "zh"
+    case "zh-TW": return "cht"
+    case "ja": return "jp"
+    case "ko": return "kor"
+    case "ar": return "ara"
+    case "ur": return "urd"
+    default: return code
+    }
+  }
+  // application/x-www-form-urlencoded with strict unreserved set.
+  static func formEncoded(_ fields: [(String, String)]) -> Data {
+    func encode(_ value: String) -> String {
+      var out = ""
+      for byte in value.utf8 {
+        let unreserved = (65...90).contains(byte) || (97...122).contains(byte)
+          || (48...57).contains(byte) || [45, 46, 95, 126].contains(byte)
+        out += unreserved ? String(UnicodeScalar(byte)) : String(format: "%%%02X", byte)
+      }
+      return out
+    }
+    return Data(fields.map { "\(encode($0.0))=\(encode($0.1))" }.joined(separator: "&").utf8)
+  }
+  // Pure-Swift MD5 (Baidu request signing only; not a security use).
+  // CryptoKit is unavailable in the portable test builds, and the
+  // keyboard extension mirrors this exact implementation.
+  static func md5Hex(_ text: String) -> String {
+    let shifts: [UInt32] = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+      5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+      4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+      6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21]
+    let table: [UInt32] = (0..<64).map {
+      UInt32(floor(abs(sin(Double($0 + 1))) * 4294967296.0))
+    }
+    var bytes = [UInt8](text.utf8)
+    let bitLength = UInt64(bytes.count) &* 8
+    bytes.append(0x80)
+    while bytes.count % 64 != 56 { bytes.append(0) }
+    for i in 0..<8 { bytes.append(UInt8((bitLength >> UInt64(8 * i)) & 0xff)) }
+    var a0: UInt32 = 0x67452301, b0: UInt32 = 0xefcdab89
+    var c0: UInt32 = 0x98badcfe, d0: UInt32 = 0x10325476
+    for chunkStart in stride(from: 0, to: bytes.count, by: 64) {
+      var words = [UInt32](repeating: 0, count: 16)
+      for i in 0..<16 {
+        let j = chunkStart + i * 4
+        words[i] = UInt32(bytes[j]) | UInt32(bytes[j + 1]) << 8
+          | UInt32(bytes[j + 2]) << 16 | UInt32(bytes[j + 3]) << 24
+      }
+      var (a, b, c, d) = (a0, b0, c0, d0)
+      for i in 0..<64 {
+        let f: UInt32, g: Int
+        switch i / 16 {
+        case 0: f = (b & c) | (~b & d); g = i
+        case 1: f = (d & b) | (~d & c); g = (5 * i + 1) % 16
+        case 2: f = b ^ c ^ d; g = (3 * i + 5) % 16
+        default: f = c ^ (b | ~d); g = (7 * i) % 16
+        }
+        let sum = a &+ f &+ table[i] &+ words[g]
+        let rotated = (sum << shifts[i]) | (sum >> (32 - shifts[i]))
+        a = d; d = c; c = b; b = b &+ rotated
+      }
+      a0 &+= a; b0 &+= b; c0 &+= c; d0 &+= d
+    }
+    return [a0, b0, c0, d0].flatMap { word in
+      (0..<4).map { String(format: "%02x", (word >> UInt32(8 * $0)) & 0xff) }
+    }.joined()
+  }
+  private func formRequest(
+    route: String, fields: [(String, String)], engineName: String
+  ) async throws -> (Data, Int, URLResponse) {
+    try Task.checkCancellation()
+    var request = try makeRequest(route, body: nil, query: [])
+    request.httpMethod = "POST"
+    request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+    request.httpBody = Self.formEncoded(fields)
+    do {
+      let (data, response) = try await jsonResponse(for: request)
+      return (data, (response as? HTTPURLResponse)?.statusCode ?? 0, response)
+    } catch let e as URLError {
+      if Task.isCancelled || e.code == .cancelled { throw CancellationError() }
+      throw AppError(message: "\(engineName)网络请求失败，请检查网络后手动重试",
+        recovery: TranslationRecovery.network(e.code), code: .network(e.code))
+    }
+  }
+  private func deepLTranslate(_ text: String, from: String, to: String) async throws -> String {
+    guard let target = Self.deepLLanguage(to, source: false) else {
+      throw AppError(message: "DeepL 不支持所选译文语言，请改用其他引擎", recovery: .pause)
+    }
+    var fields: [(String, String)] = [("text", text), ("target_lang", target)]
+    if let source = Self.deepLLanguage(from, source: true) {
+      fields.append(("source_lang", source))
+    } else if !["auto", "automatic", "the detected source language"].contains(from.lowercased()) {
+      throw AppError(message: "DeepL 不支持所选原文语言，请改用其他引擎", recovery: .pause)
+    }
+    let (data, status, response) = try await formRequest(
+      route: "v2/translate", fields: fields, engineName: "DeepL")
+    guard (200..<300).contains(status) else {
+      let hint: String
+      switch status {
+      case 403: hint = "DeepL 密钥无效。免费版密钥以 :fx 结尾，请确认填的是 API Free 密钥。"
+      case 429: hint = "DeepL 请求过于频繁，请稍后手动重试。"
+      case 456: hint = "DeepL 免费额度已用完（每月 50 万字符），请下月再试或改用其他引擎。"
+      case 400: hint = "DeepL 拒绝请求，请检查所选语言是否受支持。"
+      default: hint = "请检查 DeepL 密钥、语言与免费额度。"
+      }
+      throw AppError(message: "HTTP \(status)：\(hint)",
+        recovery: status == 456 ? .pause
+          : TranslationRecovery.response(response as? HTTPURLResponse, remoteError: nil, provider: provider),
+        code: .http(status))
+    }
+    guard data.count <= 8 * 1024 * 1024,
+      let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+      let rows = json["translations"] as? [[String: Any]], rows.count == 1,
+      let translated = rows[0]["text"] as? String,
+      !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      translated.utf8.count <= 512_000, key.isEmpty || !translated.contains(key)
+    else { throw AppError(message: "DeepL 未返回有效译文") }
+    try Self.validateResponseSafety(json, key: key)
+    return translated
+  }
+  private func baiduTranslate(_ text: String, from: String, to: String) async throws -> String {
+    let appid = provider.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !appid.isEmpty else {
+      throw AppError(message: "百度翻译请先在设置中填写 APP ID（模型字段）和密钥（API Key 字段）",
+        recovery: .pause)
+    }
+    guard let target = Self.baiduLanguage(to) else {
+      throw AppError(message: "百度翻译不支持所选译文语言，请改用其他引擎", recovery: .pause)
+    }
+    let source: String
+    if let code = Self.baiduLanguage(from) { source = code }
+    else if ["auto", "automatic", "the detected source language"].contains(from.lowercased()) {
+      source = "auto"
+    } else {
+      throw AppError(message: "百度翻译不支持所选原文语言，请改用其他引擎", recovery: .pause)
+    }
+    let salt = String(Int(Date().timeIntervalSince1970 * 1000))
+    let sign = Self.md5Hex(appid + text + salt + key)
+    let (data, status, response) = try await formRequest(
+      route: "api/trans/vip/translate",
+      fields: [("q", text), ("from", source), ("to", target),
+        ("appid", appid), ("salt", salt), ("sign", sign)],
+      engineName: "百度翻译")
+    guard (200..<300).contains(status) else {
+      throw AppError(message: "HTTP \(status)：请检查百度翻译 APP ID、密钥与免费额度。",
+        recovery: TranslationRecovery.response(response as? HTTPURLResponse, remoteError: nil, provider: provider),
+        code: .http(status))
+    }
+    guard data.count <= 8 * 1024 * 1024,
+      let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    else { throw AppError(message: "百度翻译响应无效或过大") }
+    try Self.validateResponseSafety(json, key: key)
+    if let code = json["error_code"] as? String, !code.isEmpty {
+      let hint: String
+      switch code {
+      case "52003", "54001": hint = "百度翻译 APP ID 或密钥不正确（模型字段填 APP ID，API Key 填密钥）。"
+      case "54003", "54005": hint = "百度翻译请求过于频繁，请稍后手动重试。"
+      case "54004": hint = "百度翻译免费额度已用完或余额不足（每月 100 万字符），请检查百度翻译开放平台用量。"
+      case "58001": hint = "百度翻译不支持所选语言方向。"
+      case "58002": hint = "百度翻译服务未开通，请在百度翻译开放平台开通通用翻译 API。"
+      case "58000": hint = "百度翻译拒绝当前 IP，请检查开放平台的 IP 白名单设置。"
+      default: hint = "百度翻译返回错误（\(code)），请检查 APP ID、密钥与额度。"
+      }
+      throw AppError(message: hint, recovery: .pause)
+    }
+    guard let rows = json["trans_result"] as? [[String: Any]], !rows.isEmpty else {
+      throw AppError(message: "百度翻译未返回有效译文")
+    }
+    let parts = try rows.map { row -> String in
+      guard let dst = row["dst"] as? String,
+        !dst.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        dst.utf8.count <= 512_000, key.isEmpty || !dst.contains(key)
+      else { throw AppError(message: "百度翻译未返回有效译文") }
+      return dst
+    }
+    return parts.joined(separator: "\n")
+  }
   // Context is bounded and encoded separately from the source to translate. This does not
   // guarantee immunity to prompt injection; system instructions still enforce the boundary.
   static func translationPayload(
@@ -2860,6 +3318,10 @@ struct TranslationAPI {
     if let preview, !positioned {
       switch provider.mode {
       case .googleTranslate: throw AppError(message: "Google 翻译不使用流式接口")
+      case .myMemory: throw AppError(message: "MyMemory 不使用流式接口")
+      case .microsoftTranslate: throw AppError(message: "微软翻译不使用流式接口")
+      case .deepL: throw AppError(message: "DeepL 不使用流式接口")
+      case .baiduTranslate: throw AppError(message: "百度翻译不使用流式接口")
       case .appleFoundationModels: throw AppError(message: "苹果AI为端侧引擎，不使用流式接口")
       case .responses:
         return try await streamTranslation("responses", body: ["model": model, "instructions": instruction, "input": payload, "store": false], preview: preview)
@@ -2877,6 +3339,10 @@ struct TranslationAPI {
     var out = ""
     switch provider.mode {
     case .googleTranslate: throw AppError(message: "Google 翻译应走独立接口")
+    case .myMemory: throw AppError(message: "MyMemory 应走独立接口")
+    case .microsoftTranslate: throw AppError(message: "微软翻译应走独立接口")
+    case .deepL: throw AppError(message: "DeepL 应走独立接口")
+    case .baiduTranslate: throw AppError(message: "百度翻译应走独立接口")
     case .appleFoundationModels: throw AppError(message: "苹果AI应走端侧接口")
     case .responses:
       let j = try await translationRequest(

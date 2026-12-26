@@ -415,7 +415,17 @@ enum PhotoLanguageResolver {
     let auto = explicit == nil && (sourceID == autoID || autoDirection)
     let fromID = explicit ?? (up ? localID : remoteID)
     let fallbackTarget = fromID == localID ? remoteID : localID
-    let toID = allIDs.contains(targetID) ? targetID : fallbackTarget
+    // Auto source: a stored target inside the local/remote pair is stale
+    // from the previous photo and must flip opposite the detected source
+    // (Chinese screenshot must not keep an Italian target). A target
+    // outside the pair is a deliberate choice and is kept.
+    let storedTarget = allIDs.contains(targetID) ? targetID : nil
+    let toID: String
+    if auto, let storedTarget, storedTarget == localID || storedTarget == remoteID {
+      toID = fallbackTarget
+    } else {
+      toID = storedTarget ?? fallbackTarget
+    }
     return (fromID, toID, auto)
   }
 }
@@ -469,6 +479,32 @@ struct PositionedLine: Codable, Identifiable, Equatable {
   let y: Double  // normalized top-left origin
   let width: Double
   let height: Double
+}
+// Merge consecutive OCR lines of one paragraph into a block so positioned
+// translation and overlay wrap as a paragraph instead of single lines
+// shrunk to invisibility. Lines merge when vertically adjacent, similar
+// height, and horizontally overlapping/left-aligned.
+enum OCRBlockGrouper {
+  static func group(_ lines: [PositionedLine]) -> [PositionedLine] {
+    var blocks: [[PositionedLine]] = []
+    for line in lines {
+      if var last = blocks.last, let prev = last.last,
+         line.y - (prev.y + prev.height) < max(prev.height, line.height) * 0.9,
+         line.y >= prev.y,
+         abs(line.height - prev.height) < max(prev.height, line.height) * 0.6,
+         line.x < prev.x + prev.width && prev.x < line.x + line.width {
+        last.append(line); blocks[blocks.count - 1] = last
+      } else { blocks.append([line]) }
+    }
+    return blocks.enumerated().map { i, block in
+      let x = block.map(\.x).min() ?? 0, y = block.map(\.y).min() ?? 0
+      let right = block.map { $0.x + $0.width }.max() ?? x
+      let bottom = block.map { $0.y + $0.height }.max() ?? y
+      let cjk = block.first.map { $0.text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) } } ?? false
+      return PositionedLine(id: i, text: block.map(\.text).joined(separator: cjk ? "" : " "),
+        x: x, y: y, width: right - x, height: bottom - y)
+    }
+  }
 }
 struct LineTranslation: Codable, Equatable {
   let id: Int

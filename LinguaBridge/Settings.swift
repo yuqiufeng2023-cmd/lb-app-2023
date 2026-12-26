@@ -426,9 +426,24 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
       Text(AppleFoundationModelsEngine.availability.message)
         .font(.caption)
         .foregroundStyle(AppleFoundationModelsEngine.availability.isAvailable ? .green : .orange)
+      if !store.providers.contains(where: { $0.mode == .microsoftTranslate }) {
+        Button { draft = ProviderDraft(provider: Provider.microsoftPreset, original: nil) } label: {
+          Label("添加微软翻译（免费额度·需Key）", systemImage: "plus.circle")
+        }
+      }
       if !store.providers.contains(where: { $0.mode == .googleTranslate }) {
         Button { draft = ProviderDraft(provider: Provider.googleTranslatePreset, original: nil) } label: {
-          Label("添加 Google 官方翻译", systemImage: "plus.circle")
+          Label("添加 Google 翻译（免费额度·需Key）", systemImage: "plus.circle")
+        }
+      }
+      if !store.providers.contains(where: { $0.mode == .deepL }) {
+        Button { draft = ProviderDraft(provider: Provider.deepLPreset, original: nil) } label: {
+          Label("添加 DeepL（免费额度·需Key）", systemImage: "plus.circle")
+        }
+      }
+      if !store.providers.contains(where: { $0.mode == .baiduTranslate }) {
+        Button { draft = ProviderDraft(provider: Provider.baiduPreset, original: nil) } label: {
+          Label("添加百度翻译（免费额度·需Key）", systemImage: "plus.circle")
         }
       }
       if !store.providers.contains(where: { $0.mode == .claude }) {
@@ -748,18 +763,39 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
   var exists: Bool { store.providers.contains { $0.id == provider.id } }
   // On-device engine: no endpoint, no API key; save must not demand either.
   var isApple: Bool { provider.isAppleFoundationModels }
+  var isMyMemory: Bool { provider.isMyMemory }
   var body: some View {
     NavigationStack {
       Form {
         Section("服务商") {
           TextField("名称", text: $provider.name)
           Picker("API 类型", selection: $provider.mode) {
-            ForEach(Provider.Mode.allCases, id: \.self) { Text($0.displayName).tag($0) }
+            ForEach(Provider.Mode.allCases.filter { $0 != .myMemory || provider.mode == .myMemory }, id: \.self) { Text($0.displayName).tag($0) }
           }
           TextField("API Base URL", text: $provider.base).textInputAutocapitalization(.never)
             .autocorrectionDisabled().keyboardType(.URL).disabled(isApple)
           SecureField("API Key", text: $key).textInputAutocapitalization(.never)
-            .autocorrectionDisabled().disabled(scope == nil || isApple)
+            .autocorrectionDisabled().disabled(scope == nil || isApple || isMyMemory)
+          if isMyMemory {
+            Text("MyMemory 免费翻译记忆：无需 API Key（匿名约 5000 字符/天），文字会发送至 MyMemory 服务器。")
+              .font(.caption).foregroundColor(.secondary)
+          }
+          if provider.mode == .microsoftTranslate {
+            Text("微软翻译（Azure）免费层每月 200 万字符，需 Azure 密钥；下方模型字段填区域，global 资源填 global，区域资源填如 eastasia。")
+              .font(.caption).foregroundColor(.secondary)
+          }
+          if provider.mode == .deepL {
+            Text("DeepL API Free 每月免费 50 万字符，需 DeepL 免费版密钥（以 :fx 结尾），文字会发送至 DeepL 服务器。")
+              .font(.caption).foregroundColor(.secondary)
+          }
+          if provider.mode == .baiduTranslate {
+            Text("百度翻译免费额度每月 100 万字符：上方 API Key 填密钥，下方模型字段填 APP ID（在百度翻译开放平台申请）。")
+              .font(.caption).foregroundColor(.secondary)
+          }
+          if provider.mode == .googleTranslate {
+            Text("Google 翻译免费额度每月 50 万字符（需开通 Cloud Translation API 并填密钥）。")
+              .font(.caption).foregroundColor(.secondary)
+          }
           if isApple {
             Text("苹果AI在设备端运行，免费且无需接口地址和 API Key，文字不离开设备。")
               .font(.caption).foregroundColor(.secondary)
@@ -770,10 +806,10 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
           if let warning = TranslationAPI.shortCredentialWarning(provider, key: key.trimmingCharacters(in: .whitespacesAndNewlines)) {
             Text(warning).font(.caption).foregroundStyle(.orange)
           }
-          if !isApple {
+          if !isApple && !isMyMemory {
             Text("请先填写接口地址和 API 类型，再填写该接口的密钥；变更地址会清除未保存的密钥，防止发往错误服务器。").font(.caption)
           }
-          if exists && scope == initialScope && !isApple {
+          if exists && scope == initialScope && !isApple && !isMyMemory {
             Toggle("明确删除已保存密钥", isOn: $clearRequested)
             Text("输入框留空保留已保存密钥；如需删除请开启此项并保存。").font(.caption)
           }
@@ -787,12 +823,22 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
         }
         Section("普通翻译模型") {
           TextField("手动输入任意 Model ID", text: $provider.model).textInputAutocapitalization(.never)
-            .autocorrectionDisabled().disabled(provider.mode == .googleTranslate || isApple)
+            .autocorrectionDisabled().disabled(provider.mode == .googleTranslate || provider.mode == .deepL || isApple || isMyMemory)
           if isApple {
             Text("苹果AI模型固定为 \(AppleFoundationModelsEngine.modelID)，由系统提供，无需选择或下载模型列表。") .font(.caption).foregroundStyle(.secondary)
           }
+          if provider.mode == .microsoftTranslate {
+            Text("模型字段填 Azure 区域：global 资源填 global；区域资源填区域名（如 eastasia、westeurope）。")
+              .font(.caption).foregroundStyle(.secondary)
+          }
+          if provider.mode == .deepL {
+            Text("DeepL 无需选择模型；免费版密钥以 :fx 结尾并使用 api-free.deepl.com。") .font(.caption).foregroundStyle(.secondary)
+          }
+          if provider.mode == .baiduTranslate {
+            Text("模型字段填百度翻译 APP ID；密钥填上方 API Key。两者在百度翻译开放平台同一应用下获取。") .font(.caption).foregroundStyle(.secondary)
+          }
           if provider.mode == .googleTranslate {
-            Text("Google Cloud Translation Basic v2：NMT，按字符计费，不支持 AI 提示词、Token 参数或流式输出；需独立 API Key。使用前请开通 Cloud Translation API。") .font(.caption).foregroundStyle(.secondary)
+            Text("Google Cloud Translation Basic v2：NMT，免费额度每月 50 万字符，超出按字符计费，不支持 AI 提示词、Token 参数或流式输出；需独立 API Key。使用前请开通 Cloud Translation API。") .font(.caption).foregroundStyle(.secondary)
           }
           if let notice = provider.modelMigrationNotice { Text(notice).font(.caption).foregroundStyle(.orange) }
           if let issue = provider.textModelIssue { Text(issue).font(.caption).foregroundStyle(.orange) }
@@ -916,6 +962,25 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
             let preset = Provider.googleTranslatePreset
             provider.base = preset.base; provider.model = preset.model
             provider.temperature = nil; provider.maxOutputTokens = nil
+          } else if mode == .myMemory {
+            let preset = Provider.myMemoryPreset
+            provider.base = preset.base; provider.model = preset.model
+            provider.temperature = nil; provider.maxOutputTokens = nil
+            key = ""; clearRequested = false; models = []
+          } else if mode == .deepL {
+            let preset = Provider.deepLPreset
+            provider.base = preset.base; provider.model = preset.model
+            provider.temperature = nil; provider.maxOutputTokens = nil
+          } else if mode == .baiduTranslate {
+            let preset = Provider.baiduPreset
+            provider.base = preset.base
+            if ["free", "global", "nmt", "mymemory"].contains(provider.model) { provider.model = "" }
+            provider.temperature = nil; provider.maxOutputTokens = nil
+          } else if mode == .microsoftTranslate {
+            let preset = Provider.microsoftPreset
+            provider.base = preset.base
+            if provider.model.isEmpty { provider.model = preset.model }
+            provider.temperature = nil; provider.maxOutputTokens = nil
           } else if mode == .appleFoundationModels {
             // No endpoint or key on device; drop any entered secret so it
             // can never be saved against this engine.
@@ -1015,7 +1080,14 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
         error = issue
         return
       }
-      if wasExisting && scope != initialScope && secret.isEmpty && provider.mode != .localChat {
+      if provider.mode == .baiduTranslate
+        && provider.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        error = "百度翻译请在模型字段填 APP ID"; return
+      }
+      if isMyMemory && !secret.isEmpty {
+        error = "MyMemory 无需 API Key，请清空密钥后再保存"; return
+      }
+      if wasExisting && scope != initialScope && secret.isEmpty && provider.mode != .localChat && !isMyMemory {
         error = "更换接口后请重新填写密钥，再保存"
         return
       }
@@ -1062,7 +1134,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
     }
     let entered = key.trimmingCharacters(in: .whitespacesAndNewlines)
     // Apple AI never carries a key, even if one is somehow still stored.
-    guard let effective = isApple ? Optional("") : (entered.isEmpty && !clearRequested && exists && scope == initialScope
+    guard let effective = (isApple || isMyMemory) ? Optional("") : (entered.isEmpty && !clearRequested && exists && scope == initialScope
       ? KeyStore.availableKey(provider) : Optional(entered)) else {
       error = "无法安全读取已保存的密钥，请解锁设备并检查配置恢复状态后重试。"; return
     }
@@ -1089,7 +1161,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
           let list = try await api.models()
           guard networkID == id, !Task.isCancelled else { return }
           models = list
-          status = api.provider.mode == .googleTranslate ? "内置 NMT 模型；请点击测试翻译验证密钥" : (list.isEmpty ? "没有返回模型，请手动输入 Model ID" : "获取了 \(list.count) 个模型")
+          status = api.provider.mode == .googleTranslate ? "内置 NMT 模型；请点击测试翻译验证密钥" : api.provider.mode == .myMemory ? "MyMemory 免费引擎，无需密钥；请点击测试翻译" : api.provider.mode == .microsoftTranslate ? "模型字段填 Azure 区域；请点击测试翻译验证密钥" : api.provider.mode == .deepL ? "DeepL 无需模型；请点击测试翻译验证密钥" : api.provider.mode == .baiduTranslate ? "模型字段填 APP ID；请点击测试翻译验证密钥" : (list.isEmpty ? "没有返回模型，请手动输入 Model ID" : "获取了 \(list.count) 个模型")
         }
       } catch {
         guard networkID == id, !Task.isCancelled else { return }

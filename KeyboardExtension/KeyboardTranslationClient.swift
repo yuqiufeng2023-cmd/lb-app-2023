@@ -262,12 +262,14 @@ actor KeyboardTranslationClient {
       throw KeyboardClientError.appleOfflineUnavailable
     }
     let key: String
-    switch KeyboardKeyReader.selection(for: config) {
+    if config.mode == .myMemory {
+      key = "" // Free engine: no credential exists or is read.
+    } else { switch KeyboardKeyReader.selection(for: config) {
     case .key(let selected): key = selected
     case .absent: throw KeyboardClientError.missingKey
     case .mismatch, .ambiguous: throw KeyboardClientError.credentialMismatch
     case .invalidConfiguration: throw KeyboardClientError.invalidConfiguration
-    }
+    } }
     guard let request = KeyboardCore.makeRequest(
       config: config, key: key, text: text, from: from.english, to: to.english)
     else { throw KeyboardClientError.invalidConfiguration }
@@ -296,7 +298,7 @@ actor KeyboardTranslationClient {
       let translation = KeyboardCore.parseTranslation(mode: config.mode, data: data),
       KeyboardCore.translationIsSafe(translation, key: key)
     else { throw KeyboardClientError.invalidResponse }
-    if config.mode == .googleTranslate {
+    if config.mode == .googleTranslate || config.mode == .myMemory || config.mode == .microsoftTranslate || config.mode == .deepL || config.mode == .baiduTranslate {
       let split = KeyboardCore.splitOuterWhitespace(text)
       return split.prefix + translation + split.suffix
     }

@@ -394,7 +394,9 @@
       vfab = document.createElement("button");
       vfab.id = "lb-vfab"; vfab.textContent = "译";
       vfab.title = "双语字幕开关";
-      vfab.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); setVideo(!videoOn); mountVideoFab(); });
+      let vPress = null, vLong = false;
+      vfab.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); vLong = false; vPress = setTimeout(() => { vLong = true; togglePanel(true); }, 520); });
+      vfab.addEventListener("pointerup", (e) => { e.preventDefault(); e.stopPropagation(); clearTimeout(vPress); if (!vLong) { setVideo(!videoOn); toast(videoOn ? "双语字幕已开" : "双语字幕已关"); mountVideoFab(); } });
       document.body.appendChild(vfab);
     }
     const r = video.getBoundingClientRect();

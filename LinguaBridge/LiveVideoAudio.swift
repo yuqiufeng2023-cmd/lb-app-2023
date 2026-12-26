@@ -179,8 +179,8 @@ enum MediaSubtitleFormatSetting {
             ForEach(MediaSubtitleLanguage.allCases) { Text($0.label).tag($0) }
           }
         }
-        if recognitionMode != nil || onDevice != nil {
-          Section("识别") {
+        Section("识别") {
+            WhisperEngineSettingsSection()
             if let recognitionMode {
               Picker("识别精度", selection: recognitionMode) {
                 ForEach(MediaRecognitionMode.allCases) { Text($0.label).tag($0) }
@@ -189,7 +189,6 @@ enum MediaSubtitleFormatSetting {
             if let onDevice {
               Toggle("仅设备端语音识别", isOn: onDevice)
             }
-          }
         }
         Section("字幕显示") {
           Picker("字幕位置", selection: $captionPlacement) {
@@ -656,7 +655,7 @@ private final class LiveVideoAccess: @unchecked Sendable {
         try check(id); try await MediaFileSpeech.authorize(); try check(id)
         // An explicitly skipped excerpt does not need a recognizer; later
         // excerpts still validate recognition capability before processing.
-        if !skip { _ = try MediaFileSpeech.checkAvailability(locale: plan.source.id, onDevice: plan.localSpeech) }
+        if !skip { try MediaFileSpeech.preflight(locale: plan.source.id, onDevice: plan.localSpeech) }
         try verifyAuthorization(plan)
         var cursor = start
         var previousCue = resumeCue
