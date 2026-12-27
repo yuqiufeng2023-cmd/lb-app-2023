@@ -215,8 +215,10 @@ def check(root=ROOT, checkout=None):
     if checkout is not None:
         checkouts = pathlib.Path(checkout)/'checkouts'
         entries = {entry.name.lower(): entry for entry in checkouts.iterdir()}
-        expected_checkouts = {'voiceactivitydetector': REVISION, 'argmax-oss-swift': WHISPER_REVISION,
-                              'swift-argument-parser': ARGUMENT_PARSER_REVISION}
+        # The lock above is pinned exactly; every remote pin must have a
+        # checkout at its reviewed revision (15 packages incl. MLX graph).
+        expected_checkouts = {pin['identity'].lower(): pin['state']['revision']
+                              for pin in lock['pins']}
         require(set(entries) == set(expected_checkouts), 'Unexpected checkout graph')
         for name, revision in expected_checkouts.items():
             git = lambda *args, entry=entries[name]: subprocess.check_output(
