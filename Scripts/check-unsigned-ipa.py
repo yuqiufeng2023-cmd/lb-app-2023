@@ -148,9 +148,9 @@ def system_library(value):
 
 def verify_dependencies(binaries):
     for name,(deps,rpaths,_) in binaries.items():
-        executable_dir = EXT.rstrip('/') if name.startswith(EXT) else KB_EXT.rstrip('/') if name.startswith(KB_EXT) else ROOT.rstrip('/')
+        executable_dir = EXT.rstrip('/') if name.startswith(EXT) else KB_EXT.rstrip('/') if name.startswith(KB_EXT) else SAFARI_EXT.rstrip('/') if name.startswith(SAFARI_EXT) else ROOT.rstrip('/')
         loader_dir = posixpath.dirname(name)
-        main = executable_dir + ('/BroadcastOCR' if name.startswith(EXT) else '/KeyboardExtension' if name.startswith(KB_EXT) else '/LinguaBridge')
+        main = executable_dir + ('/BroadcastOCR' if name.startswith(EXT) else '/KeyboardExtension' if name.startswith(KB_EXT) else '/SafariExtension' if name.startswith(SAFARI_EXT) else '/LinguaBridge')
         def expand(path, loader):
             for token,base in (('@loader_path',loader),('@executable_path',executable_dir)):
                 if path == token or path.startswith(token+'/'):
@@ -232,7 +232,14 @@ def validate(path, built_app=None, source_root=None):
                     and z.read(SAFARI_EXT+name) == (source_root/'SafariExtension'/'Resources'/name).read_bytes(),
                     f'safari extension resource missing or differs: {name}')
         require(plistlib.loads(z.read(SAFARI_EXT+'PrivacyInfo.xcprivacy')) == plistlib.loads((source_root/'SafariExtension'/'PrivacyInfo.xcprivacy').read_bytes()), 'safari extension: privacy manifest differs')
-        require(plistlib.loads(z.read(SAFARI_EXT+'Info.plist')).get('CFBundleIdentifier') == 'com.linguabridge.ai.interpreter.SafariExtension', 'safari extension: wrong bundle')
+        safari_info = plistlib.loads(z.read(SAFARI_EXT+'Info.plist'))
+        safari_expected = plistlib.loads((source_root/'SafariExtension'/'Info.plist').read_bytes())
+        require(safari_info.get('CFBundleIdentifier') == 'com.linguabridge.ai.interpreter.SafariExtension'
+                and safari_info.get('CFBundlePackageType') == 'XPC!'
+                and safari_info.get('CFBundleExecutable') == 'SafariExtension'
+                and safari_info.get('CFBundleVersion') == safari_expected['CFBundleVersion']
+                and safari_info.get('CFBundleShortVersionString') == safari_expected['CFBundleShortVersionString'], 'safari extension: wrong bundle')
+        required.add(SAFARI_EXT+'SafariExtension')
         require(z.read(ROOT+'ThirdPartyNotices.txt') == (source_root/'LinguaBridge/ThirdPartyNotices.txt').read_bytes(), 'notices differ')
         require(ROOT+'Assets.car' in files and files[ROOT+'Assets.car'].file_size > 0, 'compiled asset catalog missing or empty')
         # A framework may be statically linked by SwiftPM. Require any actually
@@ -245,7 +252,7 @@ def validate(path, built_app=None, source_root=None):
             require(info.get('CFBundleExecutable') == exe and prefix+exe in files, f'{prefix}: missing framework executable')
             required.add(prefix+exe)
         binaries = {}
-        executable_names = {ROOT+'LinguaBridge', EXT+'BroadcastOCR', KB_EXT+'KeyboardExtension'}
+        executable_names = {ROOT+'LinguaBridge', EXT+'BroadcastOCR', KB_EXT+'KeyboardExtension', SAFARI_EXT+'SafariExtension'}
         for name,e in files.items():
             with z.open(e) as stream:
                 first = stream.read(4)

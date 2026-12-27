@@ -36,18 +36,23 @@ class BundleTests(unittest.TestCase):
         self.app = pathlib.Path(self.temp.name)/'LinguaBridge.app'
         self.ext = self.app/'PlugIns/BroadcastOCR.appex'
         self.kb = self.app/'PlugIns/KeyboardExtension.appex'
+        self.safari = self.app/'PlugIns/SafariExtension.appex'
         self.ext.mkdir(parents=True)
         self.kb.mkdir(parents=True)
-        for name, folder, suffix in [('LinguaBridge', self.app, ''), ('BroadcastOCR', self.ext, '.BroadcastOCR'), ('KeyboardExtension', self.kb, '.KeyboardExtension')]:
+        self.safari.mkdir(parents=True)
+        for name, folder, suffix in [('LinguaBridge', self.app, ''), ('BroadcastOCR', self.ext, '.BroadcastOCR'), ('KeyboardExtension', self.kb, '.KeyboardExtension'), ('SafariExtension', self.safari, '.SafariExtension')]:
             info = plistlib.loads((root/name/'Info.plist').read_bytes())
             info.update(CFBundleIdentifier='com.linguabridge.ai.interpreter'+suffix, CFBundleExecutable=name,
                         RegionCaptureGroup='group.com.linguabridge.ai.interpreter', MinimumOSVersion='18.0')
             if name == 'BroadcastOCR': info['NSExtension']['NSExtensionPrincipalClass'] = 'BroadcastOCR.SampleHandler'
             if name == 'KeyboardExtension': info['NSExtension']['NSExtensionPrincipalClass'] = 'KeyboardExtension.KeyboardViewController'
+            if name == 'SafariExtension': info['NSExtension']['NSExtensionPrincipalClass'] = 'SafariExtension.SafariWebExtensionHandler'
             write(folder/'Info.plist', info)
             (folder/name).write_bytes(b'synthetic executable fixture, not a Mach-O')
             shutil.copyfile(root/name/'PrivacyInfo.xcprivacy', folder/'PrivacyInfo.xcprivacy')
 
+        for name in ('manifest.json', 'content.js', 'background.js', 'popup.html', 'popup.js', 'popup.css', 'icon.svg'):
+            shutil.copyfile(root/'SafariExtension/Resources'/name, self.safari/name)
         shutil.copyfile(root/'LinguaBridge/ThirdPartyNotices.txt', self.app/'ThirdPartyNotices.txt')
 
     def reject(self):
@@ -57,6 +62,8 @@ class BundleTests(unittest.TestCase):
     def test_valid(self): release.validate(self.app, root)
     def test_missing_extension(self): shutil.rmtree(self.ext); self.reject()
     def test_missing_keyboard(self): shutil.rmtree(self.kb); self.reject()
+    def test_missing_safari(self): shutil.rmtree(self.safari); self.reject()
+    def test_missing_safari_resource(self): (self.safari/'manifest.json').unlink(); self.reject()
     def test_missing_keyboard_manifest(self): (self.kb/'PrivacyInfo.xcprivacy').unlink(); self.reject()
     def test_keyboard_principal(self):
         info=plistlib.loads((self.kb/'Info.plist').read_bytes()); info['NSExtension']['NSExtensionPrincipalClass']='Wrong.KeyboardViewController'; write(self.kb/'Info.plist',info); self.reject()
@@ -134,14 +141,17 @@ class UnsignedIPATests(unittest.TestCase):
 
     def entries(self):
         files={}
-        for prefix,target,bid in ((ipa.ROOT,'LinguaBridge','com.linguabridge.ai.interpreter'),(ipa.EXT,'BroadcastOCR','com.linguabridge.ai.interpreter.BroadcastOCR'),(ipa.KB_EXT,'KeyboardExtension','com.linguabridge.ai.interpreter.KeyboardExtension')):
+        for prefix,target,bid in ((ipa.ROOT,'LinguaBridge','com.linguabridge.ai.interpreter'),(ipa.EXT,'BroadcastOCR','com.linguabridge.ai.interpreter.BroadcastOCR'),(ipa.KB_EXT,'KeyboardExtension','com.linguabridge.ai.interpreter.KeyboardExtension'),(ipa.SAFARI_EXT,'SafariExtension','com.linguabridge.ai.interpreter.SafariExtension')):
             info=plistlib.loads((root/target/'Info.plist').read_bytes())
             info.update(CFBundleIdentifier=bid,RegionCaptureGroup='group.com.linguabridge.ai.interpreter',CFBundleSupportedPlatforms=['iPhoneOS'],DTPlatformName='iphoneos',CFBundleExecutable=target,MinimumOSVersion='18.0')
             if target=='BroadcastOCR': info['NSExtension']['NSExtensionPrincipalClass']='BroadcastOCR.SampleHandler'
             if target=='KeyboardExtension': info['NSExtension']['NSExtensionPrincipalClass']='KeyboardExtension.KeyboardViewController'
+            if target=='SafariExtension': info['NSExtension']['NSExtensionPrincipalClass']='SafariExtension.SafariWebExtensionHandler'
             files[prefix+'Info.plist']=plistlib.dumps(info)
             files[prefix+target]=self.macho()
             files[prefix+'PrivacyInfo.xcprivacy']=(root/target/'PrivacyInfo.xcprivacy').read_bytes()
+        for name in ('manifest.json', 'content.js', 'background.js', 'popup.html', 'popup.js', 'popup.css', 'icon.svg'):
+            files[ipa.SAFARI_EXT+name]=(root/'SafariExtension/Resources'/name).read_bytes()
         files[ipa.ROOT+'ThirdPartyNotices.txt']=(root/'LinguaBridge/ThirdPartyNotices.txt').read_bytes()
         files[ipa.ROOT+'Assets.car']=b'synthetic nonempty asset fixture'
         return files
@@ -169,11 +179,11 @@ class UnsignedIPATests(unittest.TestCase):
             return ipa.validate(p,app)
 
     def test_required_resources(self):
-        for name in (ipa.ROOT+'PrivacyInfo.xcprivacy',ipa.EXT+'PrivacyInfo.xcprivacy',ipa.KB_EXT+'PrivacyInfo.xcprivacy',ipa.ROOT+'ThirdPartyNotices.txt',ipa.ROOT+'Assets.car'):
+        for name in (ipa.ROOT+'PrivacyInfo.xcprivacy',ipa.EXT+'PrivacyInfo.xcprivacy',ipa.KB_EXT+'PrivacyInfo.xcprivacy',ipa.SAFARI_EXT+'PrivacyInfo.xcprivacy',ipa.SAFARI_EXT+'manifest.json',ipa.ROOT+'ThirdPartyNotices.txt',ipa.ROOT+'Assets.car'):
             with self.subTest(name=name), self.assertRaises((ValueError,KeyError)):
                 f=self.entries(); del f[name]; self.verify(f)
     def test_changed_resources(self):
-        for name in (ipa.ROOT+'PrivacyInfo.xcprivacy',ipa.EXT+'PrivacyInfo.xcprivacy',ipa.KB_EXT+'PrivacyInfo.xcprivacy',ipa.ROOT+'ThirdPartyNotices.txt',ipa.ROOT+'Assets.car'):
+        for name in (ipa.ROOT+'PrivacyInfo.xcprivacy',ipa.EXT+'PrivacyInfo.xcprivacy',ipa.KB_EXT+'PrivacyInfo.xcprivacy',ipa.SAFARI_EXT+'PrivacyInfo.xcprivacy',ipa.SAFARI_EXT+'manifest.json',ipa.ROOT+'ThirdPartyNotices.txt',ipa.ROOT+'Assets.car'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 f=self.entries(); f[name]=plistlib.dumps({}) if name.endswith('xcprivacy') else b''; self.verify(f)
     def test_extra_extension(self):
@@ -184,7 +194,7 @@ class UnsignedIPATests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 f=self.entries(); f[ipa.ROOT+'LinguaBridge']=data; self.verify(f)
     def test_no_exec_permissions(self):
-        for name in (ipa.ROOT+'LinguaBridge',ipa.EXT+'BroadcastOCR',ipa.KB_EXT+'KeyboardExtension'):
+        for name in (ipa.ROOT+'LinguaBridge',ipa.EXT+'BroadcastOCR',ipa.KB_EXT+'KeyboardExtension',ipa.SAFARI_EXT+'SafariExtension'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.verify(self.entries(),[name])
     def test_renamed_executable(self):
@@ -206,14 +216,14 @@ class UnsignedIPATests(unittest.TestCase):
         framework=ipa.ROOT+'Frameworks/Helper.framework/'
         f[framework+'Info.plist']=plistlib.dumps({'CFBundleExecutable':'Helper'})
         f[framework+'Helper']=self.macho(kind=6)
-        self.assertEqual(self.verify(f),4)
+        self.assertEqual(self.verify(f),5)
         f[framework+'Helper']=self.macho(kind=6,platform=7)
         with self.assertRaises(ValueError): self.verify(f)
         f[framework+'Helper']=b'not Mach-O'
         with self.assertRaises(ValueError): self.verify(f)
     def test_built_app_equality(self):
         ref=self.entries(); ref[ipa.ROOT+'extra-resource.bin']=b'123'
-        self.assertEqual(self.verify(ref,reference=ref),3)
+        self.assertEqual(self.verify(ref,reference=ref),4)
         for action in ('omit','modify','add'):
             with self.subTest(action=action), self.assertRaises(ValueError):
                 f=ref.copy()
@@ -311,22 +321,23 @@ cp -R "$MOCK_APP" "$out/Build/Products/$folder/"
     def test_source_version_drives_ipa(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=pathlib.Path(tmp); source=base/'sources'; source.mkdir()
-            for name in ('LinguaBridge','BroadcastOCR','KeyboardExtension'):
+            for name in ('LinguaBridge','BroadcastOCR','KeyboardExtension','SafariExtension'):
                 (source/name).mkdir()
                 for file in ('PrivacyInfo.xcprivacy','Info.plist'):
                     shutil.copyfile(root/name/file,source/name/file)
                 modify(source/name/'Info.plist','CFBundleVersion','111')
+            shutil.copytree(root/'SafariExtension/Resources',source/'SafariExtension/Resources')
             shutil.copyfile(root/'LinguaBridge/ThirdPartyNotices.txt',source/'LinguaBridge/ThirdPartyNotices.txt')
             f=self.entries(); path=base/'candidate.zip'; self.archive(path,f)
             with self.assertRaises(ValueError): ipa.validate(path,source_root=source)
-            for prefix in (ipa.ROOT,ipa.EXT,ipa.KB_EXT):
+            for prefix in (ipa.ROOT,ipa.EXT,ipa.KB_EXT,ipa.SAFARI_EXT):
                 name=prefix+'Info.plist'; info=plistlib.loads(f[name]); info['CFBundleVersion']='111'; f[name]=plistlib.dumps(info)
-            self.archive(path,f); self.assertEqual(ipa.validate(path,source_root=source),3)
+            self.archive(path,f); self.assertEqual(ipa.validate(path,source_root=source),4)
 
     def test_device_only_and_linker_signature(self):
-        f=self.entries(); self.assertEqual(self.verify(f),3)
+        f=self.entries(); self.assertEqual(self.verify(f),4)
         f[ipa.ROOT+'LinguaBridge']=self.macho(signed_slot=0)
-        self.assertEqual(self.verify(f),3)
+        self.assertEqual(self.verify(f),4)
 
     def test_wrong_architecture_platform_or_signing_rejected(self):
         for data in (self.macho(platform=7),self.macho(cpu=0x01000007),self.macho(signed_slot=5),self.macho(signed_slot=7),self.macho(signed_slot=0x10000),b'bad',self.macho()[:-1]):
@@ -358,6 +369,11 @@ cp -R "$MOCK_APP" "$out/Build/Products/$folder/"
         f=self.entries(); del f[ipa.KB_EXT+'KeyboardExtension']
         with self.assertRaises(ValueError): self.verify(f)
         f=self.entries(); name=ipa.KB_EXT+'Info.plist'; info=plistlib.loads(f[name]); info['NSExtension']={}; f[name]=plistlib.dumps(info)
+        with self.assertRaises(ValueError): self.verify(f)
+    def test_missing_safari_rejected(self):
+        f=self.entries(); del f[ipa.SAFARI_EXT+'SafariExtension']
+        with self.assertRaises(ValueError): self.verify(f)
+        f=self.entries(); del f[ipa.SAFARI_EXT+'manifest.json']
         with self.assertRaises(ValueError): self.verify(f)
 
 
