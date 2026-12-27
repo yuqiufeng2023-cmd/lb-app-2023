@@ -263,7 +263,7 @@ private struct OfflineTranslationJob {
 
   func translate(id: UUID, deadline: ContinuousClock.Instant,
                  isCurrent: @MainActor () -> Bool,
-                 operation: @MainActor () async throws -> String) async throws -> String {
+                 operation: @escaping @MainActor () async throws -> String) async throws -> String {
     let response = try await perform(id: id, deadline: deadline, isCurrent: isCurrent, operation: operation)
     let value = response.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !value.isEmpty else { throw AppError(message: "Apple 未返回译文。") }
@@ -274,13 +274,13 @@ private struct OfflineTranslationJob {
   // No fixed download duration: the user may cancel the view, but a slot is
   // retained until the actual system call exits.
   func prepare(id: UUID, isCurrent: @MainActor () -> Bool,
-               operation: @MainActor () async throws -> Void) async throws {
+               operation: @escaping @MainActor () async throws -> Void) async throws {
     try await perform(id: id, deadline: nil, isCurrent: isCurrent, operation: operation)
   }
 
   private func perform<Value>(id: UUID, deadline: ContinuousClock.Instant?,
                               isCurrent: @MainActor () -> Bool,
-                              operation: @MainActor () async throws -> Value) async throws -> Value {
+                              operation: @escaping @MainActor () async throws -> Value) async throws -> Value {
     try validate(deadline, isCurrent: isCurrent)
     guard running.count < 2, running.insert(id).inserted else {
       throw AppError(message: "Apple 离线翻译仍在等待系统响应，请稍后重试。")
