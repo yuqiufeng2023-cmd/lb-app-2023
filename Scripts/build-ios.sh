@@ -37,6 +37,15 @@ sim_arch=$(uname -m)
 case "$sim_arch" in arm64|x86_64) ;; *) echo "ERROR: Unsupported simulator host architecture: $sim_arch" >&2; exit 2 ;; esac
 printf 'simulator_arch=%s\n' "$sim_arch" | tee "$out/simulator-architecture.txt"
 xcodebuild -version | tee "$out/xcode-version.txt"
+# MLX compiles Metal shaders; Codemagic images may lack the optional Metal
+# Toolchain component (Codemagic #22). Download it before building.
+# Tolerant: older Xcode without this component/flag, or an already-installed
+# toolchain, must not fail the build here -- the compile step is the judge.
+if xcodebuild -downloadComponent MetalToolchain >"$out/metal-toolchain.log" 2>&1; then
+  echo 'Metal Toolchain ready.' | tee -a "$out/metal-toolchain.log"
+else
+  echo 'WARNING: Metal Toolchain download failed or unsupported; continuing.' | tee -a "$out/metal-toolchain.log" >&2
+fi
 sdk=$(xcrun --sdk iphoneos --show-sdk-version)
 echo "iOS SDK: $sdk" | tee -a "$out/xcode-version.txt"
 python3 Scripts/check-ios-sdk.py 2>&1 | tee "$out/sdk-preflight.log"
