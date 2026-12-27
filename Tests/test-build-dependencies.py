@@ -56,11 +56,11 @@ class DependencyTests(unittest.TestCase):
     def test_project_revision(self): self.mutate('revision = '+m.REVISION,'revision = '+'a'*40); self.reject()
     def test_source_missing(self): (self.root/'LinguaBridge/API.swift').unlink(); self.reject()
     def test_unwired_source(self): (self.root/'LinguaBridge/Unwired.swift').touch(); self.reject()
-    def test_framework_removed(self): self.mutate('files = (000000000000000000000112, 000000000000000000000302,);','files = ();'); self.reject()
-    def test_copus_framework_removed(self): self.mutate('files = (000000000000000000000112, 000000000000000000000302,);','files = (000000000000000000000112,);'); self.reject()
+    def test_framework_removed(self): self.mutate('files = (000000000000000000000112, 000000000000000000000302, 000000000000000000000602, 000000000000000000000702, 000000000000000000000704, 000000000000000000000712, 000000000000000000000722,);','files = ();'); self.reject()
+    def test_copus_framework_removed(self): self.mutate('files = (000000000000000000000112, 000000000000000000000302, 000000000000000000000602, 000000000000000000000702, 000000000000000000000704, 000000000000000000000712, 000000000000000000000722,);','files = (000000000000000000000112, 000000000000000000000602, 000000000000000000000702, 000000000000000000000704, 000000000000000000000712, 000000000000000000000722,);'); self.reject()
     def test_local_package_path_changed(self): self.mutate('relativePath = Vendor/COpus;','relativePath = Vendor/Other;'); self.reject()
-    def test_local_package_unreferenced(self): self.mutate('packageReferences = (000000000000000000000110, 000000000000000000000300,);','packageReferences = (000000000000000000000110,);'); self.reject()
-    def test_copus_product_removed(self): self.mutate('packageProductDependencies = (000000000000000000000111, 000000000000000000000301,);','packageProductDependencies = (000000000000000000000111,);'); self.reject()
+    def test_local_package_unreferenced(self): self.mutate('packageReferences = (000000000000000000000110, 000000000000000000000300, 000000000000000000000600, 000000000000000000000700, 000000000000000000000710, 000000000000000000000720,);','packageReferences = (000000000000000000000110, 000000000000000000000600, 000000000000000000000700, 000000000000000000000710, 000000000000000000000720,);'); self.reject()
+    def test_copus_product_removed(self): self.mutate('packageProductDependencies = (000000000000000000000111, 000000000000000000000301, 000000000000000000000601, 000000000000000000000701, 000000000000000000000703, 000000000000000000000711, 000000000000000000000721,);','packageProductDependencies = (000000000000000000000111, 000000000000000000000601, 000000000000000000000701, 000000000000000000000703, 000000000000000000000711, 000000000000000000000721,);'); self.reject()
     def test_copus_product_renamed(self): self.mutate('productName = COpus;','productName = OtherCodec;'); self.reject()
     def test_copus_package_swapped(self): self.mutate('package = 000000000000000000000300; productName = COpus;','package = 000000000000000000000110; productName = COpus;'); self.reject()
     def test_vendored_package_missing(self): (self.root/'Vendor/COpus/Package.swift').unlink(); self.reject()
@@ -74,16 +74,22 @@ class DependencyTests(unittest.TestCase):
     def test_native_host_changed(self): self.mutate('TEST_HOST = "$(BUILT_PRODUCTS_DIR)/LinguaBridge.app/LinguaBridge"','TEST_HOST = "invalid"'); self.reject()
     def test_app_vad_required(self): self.mutate('LINGUABRIDGE_REQUIRE_VAD','OTHER_FLAG'); self.reject()
     def checkout(self):
-        p=self.root/'packages'; (p/'checkouts/VoiceActivityDetector').mkdir(parents=True); return p
+        p=self.root/'packages'
+        pins=json.loads((self.root/m.LOCK).read_text())['pins']
+        for pin in pins: (p/'checkouts'/pin['identity']).mkdir(parents=True)
+        return p
     def test_checkout_matches(self):
         p=self.checkout()
-        with patch.object(m.subprocess,'check_output',side_effect=[m.REVISION,'']): self.check(p)
+        pins=json.loads((self.root/m.LOCK).read_text())['pins']
+        side_effect=[value for pin in pins for value in (pin['state']['revision'],'')]
+        with patch.object(m.subprocess,'check_output',side_effect=side_effect): self.check(p)
     def test_checkout_wrong_commit(self):
         p=self.checkout()
         with patch.object(m.subprocess,'check_output',return_value='b'*40), self.assertRaises(ValueError): self.check(p)
     def test_checkout_dirty(self):
         p=self.checkout()
-        with patch.object(m.subprocess,'check_output',side_effect=[m.REVISION,' M Package.swift']), self.assertRaises(ValueError): self.check(p)
+        revision=json.loads((self.root/m.LOCK).read_text())['pins'][0]['state']['revision']
+        with patch.object(m.subprocess,'check_output',side_effect=[revision,' M Package.swift']), self.assertRaises(ValueError): self.check(p)
     def test_checkout_unexpected(self):
         p=self.checkout(); (p/'checkouts/Extra').mkdir()
         with self.assertRaises(ValueError): self.check(p)
@@ -135,7 +141,7 @@ class DependencyTests(unittest.TestCase):
         self.mutate('PRODUCT_BUNDLE_IDENTIFIER = com.linguabridge.ai.interpreter.KeyboardExtension;', 'PRODUCT_BUNDLE_IDENTIFIER = com.example.wrong;'); self.reject()
     def test_keyboard_unwired_source(self): (self.root/'KeyboardExtension/Unwired.swift').touch(); self.reject()
     def test_keyboard_embed_removed(self):
-        self.mutate('files = (000000000000000000000209, 00000000000000000000040C,);','files = (000000000000000000000209,);'); self.reject()
+        self.mutate('files = (000000000000000000000209, 00000000000000000000040C, 000000000000000000000541,);','files = (000000000000000000000209, 000000000000000000000541,);'); self.reject()
     def test_entitlements_missing(self):
         (self.root/'BroadcastOCR/RegionCapture.entitlements').unlink(); self.reject()
     def test_add_signing_overrides(self):
