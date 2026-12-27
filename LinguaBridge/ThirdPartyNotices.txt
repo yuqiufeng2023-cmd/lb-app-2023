@@ -208,7 +208,7 @@ Copyright (c) Argmax, Inc. Licensed under the MIT License; the full
 license text ships with the package (LICENSE) and in its repository.
 
 MLX Swift LM (MIT): https://github.com/ml-explore/mlx-swift-lm.git
-Pinned 3.33.0; MLXLLM/MLXLMCommon/MLXHuggingFace linked into main app only.
+Pinned 3.33.0; MLXLLM/MLXLMCommon linked into main app only.
 swift-huggingface (Apache-2.0) pinned 1.0.2; swift-transformers
 (Apache-2.0) pinned 1.4.0. Full license texts ship with each package.
 Local translation models download on user request from mlx-community on

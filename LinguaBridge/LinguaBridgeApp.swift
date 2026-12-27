@@ -885,9 +885,9 @@ enum KeyboardRevocationBarrierPolicy {
       catalog.compactMap { entry -> String? in
         guard let id = entry["providerID"] as? String,
           let candidate = providers.first(where: { $0.id.uuidString == id }),
-          let version = versions[candidate.id],
-          let scope = TranslationAPI.credentialScope(candidate) ?? "local-llm"
+          let version = versions[candidate.id]
         else { return nil }
+        let scope = TranslationAPI.credentialScope(candidate) ?? "local-llm"
         return "\(id)|\(digest(candidate, offline: false))|\(KeyStore.credentialFingerprint(scope: scope, version: version))"
       }
       .sorted()

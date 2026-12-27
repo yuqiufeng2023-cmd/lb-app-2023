@@ -141,19 +141,19 @@ def check(root=ROOT, checkout=None):
     local_package = obj(locals_[0], 'XCLocalSwiftPackageReference')
     require(local_package.get('relativePath') == 'Vendor/COpus', 'Local package path mismatch')
     require((root / 'Vendor/COpus/Package.swift').is_file(), 'Vendored COpus package missing')
-    products = app['packageProductDependencies']; require(len(products) == 8, 'Main app package product mismatch')
-    require(not ext.get('packageProductDependencies') and not kb.get('packageProductDependencies') and len(safari.get('packageProductDependencies', [])) == 5 and not native.get('packageProductDependencies'), 'Unexpected non-app package dependency')
+    products = app['packageProductDependencies']; require(len(products) == 7, 'Main app package product mismatch')
+    require(not ext.get('packageProductDependencies') and not kb.get('packageProductDependencies') and len(safari.get('packageProductDependencies', [])) == 4 and not native.get('packageProductDependencies'), 'Unexpected non-app package dependency')
     by_product = {}
     for key in products:
         product = obj(key, 'XCSwiftPackageProductDependency')
         require(product['productName'] not in by_product, 'Duplicate package product')
         by_product[product['productName']] = (key, product)
-    require(set(by_product) == {'VoiceActivityDetector', 'COpus', 'WhisperKit', 'MLXLLM', 'MLXLMCommon', 'MLXHuggingFace', 'HuggingFace', 'Tokenizers'}, 'Wrong product set')
+    require(set(by_product) == {'VoiceActivityDetector', 'COpus', 'WhisperKit', 'MLXLLM', 'MLXLMCommon', 'HuggingFace', 'Tokenizers'}, 'Wrong product set')
     require(by_product['VoiceActivityDetector'][1]['package'] == remote_by_url[URL][0], 'Wrong VoiceActivityDetector package')
     require(by_product['WhisperKit'][1]['package'] == remote_by_url[WHISPER_URL][0], 'Wrong WhisperKit package')
     require(by_product['COpus'][1]['package'] == locals_[0], 'Wrong COpus package')
     files = phase(app, 'PBXFrameworksBuildPhase')['files']
-    require(len(files) == 8 and {obj(key, 'PBXBuildFile').get('productRef') for key in files} == set(products), 'Wrong main app framework linkage')
+    require(len(files) == 7 and {obj(key, 'PBXBuildFile').get('productRef') for key in files} == set(products), 'Wrong main app framework linkage')
     require(phase(ext, 'PBXFrameworksBuildPhase')['files'] == [], 'Unexpected extension framework linkage')
     require(phase(kb, 'PBXFrameworksBuildPhase')['files'] == [], 'Unexpected keyboard framework linkage')
     require(source_names(app) == {p.name for p in (root/'LinguaBridge').glob('*.swift')}, 'App source membership mismatch')

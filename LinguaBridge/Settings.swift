@@ -475,7 +475,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
       }
     }
   }
-  private var preferenceSection: some View {
+  @ViewBuilder private var preferenceSection: some View {
     Section("本地AI模型") {
       LocalLLMSettingsSection()
       WhisperEngineSettingsSection()
