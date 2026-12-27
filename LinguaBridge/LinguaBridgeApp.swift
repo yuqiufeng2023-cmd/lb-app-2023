@@ -1440,8 +1440,10 @@ extension Store {
   let local: Language
   let remote: Language
   @Binding var showPhoto: Bool
+  var onExitHome: (() -> Void)?
+  var resetToken: Int = 0
   var body: some View {
-    ScreenTranslationView()
+    ScreenTranslationView(onExitHome: onExitHome, resetToken: resetToken)
   }
 }
 // Independent tabs share the same provider configuration, history and Keychain.
@@ -1454,6 +1456,7 @@ extension Store {
   @AppStorage("remoteLanguage") private var remoteID = "it-IT"
   @Environment(\.scenePhase) private var phase
   @State private var selection = 0
+  @State private var regionResetToken = 0
   @State private var showScreenTranslation = false
   // Signal for the region tab's photo mode (home camera button, manual
   // screenshot inbox): selecting the tab plus this flag opens photo mode.
@@ -1462,20 +1465,26 @@ extension Store {
   private var remote: Language { Language.all.first { $0.id == remoteID } ?? Language.all[1] }
   private var scheme: ColorScheme? { appearance == "dark" ? .dark : (appearance == "system" ? nil : .light) }
   var body: some View {
-    TabView(selection: $selection) {
+    TabView(selection: Binding(get: { selection }, set: { newValue in
+      // Re-tapping 区域翻译 while already on it returns to its home page.
+      if newValue == 1 && selection == 1 { regionResetToken += 1 }
+      selection = newValue
+    })) {
       TextTranslationPage(visible: Binding(get: { selection == 0 && !showScreenTranslation }, set: { _ in }), openCamera: { showRegionPhoto = true }).tabItem { Label("翻译", systemImage: "character.bubble") }.tag(0)
       // Region-translation tab: ScreenTranslationView mode selection
       // (region / screen / file) plus the photo entry in its wrapper.
       // History has no tab; each page opens HistoryView from its own
       // menu instead.
-      RegionTranslationTabView(local: local, remote: remote, showPhoto: $showRegionPhoto)
+      RegionTranslationTabView(local: local, remote: remote, showPhoto: $showRegionPhoto,
+                               onExitHome: { selection = 0 }, resetToken: regionResetToken)
         .tabItem { Label("区域翻译", systemImage: "rectangle.dashed") }.tag(1)
       InterpreterView(visible: Binding(get: { selection == 2 && !showScreenTranslation }, set: { _ in })).tabItem { Label("同传", systemImage: "waveform") }.tag(2)
       MediaTranslationView(embedded: true).tabItem { Label("音视频翻译", systemImage: "film") }.tag(3)
       SettingsView(fontSize: $fontSize, embedded: true).tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(4)
     }.tint(.indigo).preferredColorScheme(scheme)
     .fullScreenCover(isPresented: $showRegionPhoto) {
-      ScreenshotView(local: local, remote: remote, visible: .constant(true)).environmentObject(store)
+      ScreenshotView(local: local, remote: remote, visible: .constant(true),
+                     onExitHome: { showRegionPhoto = false; selection = 0 }).environmentObject(store)
     }
       .sheet(isPresented: $showScreenTranslation, onDismiss: {
         if ScreenshotInbox.hasImage { showRegionPhoto = true }
@@ -1483,7 +1492,14 @@ extension Store {
       .onAppear { openScreenshotIfNeeded() }
       .onChange(of: phase) { _, value in if value == .active { store.publishSharedConfigIfNeeded(); openScreenshotIfNeeded() } }
       .onReceive(NotificationCenter.default.publisher(for: ScreenshotInbox.notification).receive(on: DispatchQueue.main)) { _ in openScreenshotIfNeeded() }
-      .onOpenURL { url in if url.scheme == "linguabridge", url.host == "screenshot" { showRegionPhoto = true } }
+      .onOpenURL { url in
+        guard url.scheme == "linguabridge", url.host == "screenshot" else { return }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if items.contains(where: { $0.name == "clipboard" }) {
+          if ScreenshotInbox.importFromPasteboard() { showScreenTranslation = true }
+          else { showRegionPhoto = true }
+        } else { showRegionPhoto = true }
+      }
       .onChange(of: store.historyFailureID, initial: true) { _, _ in if !store.historyFailureMessage.isEmpty { startupError = store.historyFailureMessage } }
       .onChange(of: store.configurationError, initial: true) { _, value in if !value.isEmpty { startupError = value } }
       .alert("数据保存提示", isPresented: Binding(get: { !startupError.isEmpty }, set: { if !$0 { startupError = "" } })) {

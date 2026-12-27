@@ -143,10 +143,17 @@ extension TextDirection {
   @MainActor final class Coordinator: NSObject, UITextViewDelegate {
     var parent: InterpreterInput
     var updating = false
+    private var lastText: String?
+    private var lastComposing: Bool?
     init(_ parent: InterpreterInput) { self.parent = parent }
     func publish(_ view: UITextView) {
       guard !updating else { return }
-      parent.changed(view.text ?? "", view.markedTextRange != nil)
+      let text = view.text ?? "", composing = view.markedTextRange != nil
+      // Selection moves fire publish constantly; forwarding unchanged
+      // values churns SwiftUI state and can stall taps (e.g. 取消).
+      guard text != lastText || composing != lastComposing else { return }
+      lastText = text; lastComposing = composing
+      parent.changed(text, composing)
     }
     func textViewDidChange(_ textView: UITextView) { publish(textView) }
     // Return confirms and translates immediately; it never inserts a
@@ -215,13 +222,23 @@ enum ScreenshotInbox {
   static func acknowledge(_ ticket: ScreenshotInboxStorage.Ticket, automatic: Bool = false) throws -> Bool { try slot(automatic).acknowledge(ticket) }
   static func isCurrent(_ ticket: ScreenshotInboxStorage.Ticket, automatic: Bool = false) -> Bool { slot(automatic).isCurrent(ticket) }
   static func matchesContents(_ ticket: ScreenshotInboxStorage.Ticket, automatic: Bool = false) throws -> Bool { try slot(automatic).matchesContents(ticket) }
+  // Fallback that needs no AppIntent registration (re-signing can break
+  // it): shortcut does Take Screenshot -> Copy to Clipboard -> Open URL
+  // linguabridge://screenshot?clipboard=1; we read the image here.
+  @MainActor static func importFromPasteboard() -> Bool {
+    guard let image = UIPasteboard.general.image,
+      let data = image.pngData() ?? image.jpegData(compressionQuality: 0.92) else { return false }
+    do { try put(data, automatic: true) } catch { return false }
+    NotificationCenter.default.post(name: notification, object: nil)
+    return true
+  }
   static func claimAutomaticAttempt(_ ticket: ScreenshotInboxStorage.Ticket) -> Bool { automatic.claimAutomaticAttempt(ticket) }
   static func markConfirmedAttempt(_ ticket: ScreenshotInboxStorage.Ticket) -> Bool { automatic.markConfirmedAttempt(ticket) }
 }
 
 struct ImportScreenshotIntent: AppIntent {
-  static var title: LocalizedStringResource = "导入截图翻译"
-  static var description = IntentDescription("接收快捷指令中的截图，打开本机 OCR 翻译页面。")
+  static var title: LocalizedStringResource = "LinguaBridge 导入截图翻译"
+  static var description = IntentDescription("接收快捷指令中的截图，打开本机 OCR 翻译页面。", searchKeywords: ["LinguaBridge", "AI随身翻译", "截图翻译"])
   static var openAppWhenRun: Bool = true
   @Parameter(title: "截图图片", supportedContentTypes: [.image]) var screenshot:
     IntentFile
@@ -234,7 +251,7 @@ struct ImportScreenshotIntent: AppIntent {
 
 // New action is explicit about automatic OCR and paid translation. The old manual action is unchanged.
 struct TranslateScreenScreenshotIntent: AppIntent {
-  static var title: LocalizedStringResource = "自动翻译整屏截图"
+  static var title: LocalizedStringResource = "LinguaBridge 自动翻译整屏截图"
   static var description = IntentDescription("打开屏幕翻译，按已设置的翻译引擎自动识别并翻译截图；文字可能发送到服务商并产生费用。")
   static var openAppWhenRun: Bool = true
   @Parameter(title: "截图图片", supportedContentTypes: [.image]) var screenshot: IntentFile
@@ -450,11 +467,20 @@ enum PhotoLanguagePolicy {
   // Set when hosted by the mode-selection page: the leading toolbar button
   // returns to that list instead of dismissing the whole sheet.
   var onBack: (() -> Void)?
+  // Exit goes straight home (tab 0 / dismiss whole cover), unlike Back
+  // which only returns one level. Hosts that know the tab selection pass
+  // this; otherwise Exit dismisses the whole presentation.
+  var onExitHome: (() -> Void)?
   @Binding var visible: Bool
   init(local: Language, remote: Language, embedded: Bool = false, visible: Binding<Bool> = .constant(true),
-       onBack: (() -> Void)? = nil) {
+       onBack: (() -> Void)? = nil, onExitHome: (() -> Void)? = nil) {
     self.local = local; self.remote = remote; self.embedded = embedded; self._visible = visible
     self.onBack = onBack
+    self.onExitHome = onExitHome
+  }
+  private func exitHome() {
+    cancel()
+    if let onExitHome { onExitHome() } else { onBack?(); dismiss() }
   }
   private var available: Bool { visible && scenePhase != .background }
   private var inboxReady: Bool { available && scenePhase == .active && !busy && photo == nil && !showCamera && !showLiveCamera && !showOffline && !showHistory && !showSettings && !showShortcutGuide && !shareOverlay && !regionMode }
@@ -578,7 +604,7 @@ enum PhotoLanguagePolicy {
                 cancel(); regionMode = false; image = nil; source = ""; result = ""
                 lines = []; translations = [:]; showOverlay = false
               } else if let onBack { cancel(); onBack() } else { cancel(); dismiss() }
-            }, onExit: { cancel(); onBack?(); dismiss() })
+            }, onExit: { exitHome() })
             Spacer()
           }; Spacer() }.padding(12).zIndex(10)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -601,7 +627,10 @@ enum PhotoLanguagePolicy {
     }.navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .background { AppleFeatureTranslationHost(translator: appleTranslator) }
         .fullScreenCover(isPresented: $showLiveCamera) {
-          LiveCameraScanner(from: from, to: to, provider: photoProvider, localFirst: photoLocalFirst) { text in
+          LiveCameraScanner(from: from, to: to, provider: photoProvider, localFirst: photoLocalFirst, onExitHome: {
+            showLiveCamera = false
+            DispatchQueue.main.async { exitHome() }
+          }) { text in
             cancel(); image = nil; lines = []; translations = [:]; result = ""; source = text; detect(force: true)
             autoTranslateToken = requestID
           }.environmentObject(store)
@@ -623,7 +652,11 @@ enum PhotoLanguagePolicy {
               showCamera = false
               DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showLiveCamera = true }
             },
-            onCancel: { showCamera = false })
+            onCancel: { showCamera = false },
+            onExit: {
+              showCamera = false
+              DispatchQueue.main.async { exitHome() }
+            })
         }
         .photosPicker(isPresented: $showAlbumPicker, selection: $photo, matching: .images)
         .sheet(isPresented: $showHistory) { HistoryView().environmentObject(store) }
@@ -1104,17 +1137,22 @@ enum PhotoLanguagePolicy {
   let onAlbum: () -> Void
   let onLive: () -> Void
   let onCancel: () -> Void
+  // Exit (straight home) is distinct from Back (previous level); hosts
+  // that do not pass it fall back to onCancel.
+  var onExit: (() -> Void)?
   // Directly presentable (e.g. home camera button -> fullScreenCover)
   // without first hosting the photo page form.
   init(showOverlay: Binding<Bool> = .constant(false), overlayAvailable: Bool = false,
        onCapture: @escaping (UIImage) -> Void, onAlbum: @escaping () -> Void = {},
-       onLive: @escaping () -> Void = {}, onCancel: @escaping () -> Void = {}) {
+       onLive: @escaping () -> Void = {}, onCancel: @escaping () -> Void = {},
+       onExit: (() -> Void)? = nil) {
     self._showOverlay = showOverlay
     self.overlayAvailable = overlayAvailable
     self.onCapture = onCapture
     self.onAlbum = onAlbum
     self.onLive = onLive
     self.onCancel = onCancel
+    self.onExit = onExit
   }
   var body: some View {
     ZStack(alignment: .bottom) {
@@ -1165,7 +1203,7 @@ enum PhotoLanguagePolicy {
       VStack {
         HStack {
           CameraBackExitBar(onBack: { camera.stop(); onCancel() },
-                            onExit: { camera.stop(); onCancel() })
+                            onExit: { camera.stop(); (onExit ?? onCancel)() })
           Spacer()
         }.padding(16)
         Spacer()
@@ -1200,6 +1238,19 @@ enum PhotoLanguagePolicy {
 // the user only taps Add. If build-time signing was unavailable the file
 // is absent and we show the two manual steps instead of a dead button.
 enum ShortcutInstall {
+  // Preferred one-tap route when no signed file is embedded: an iCloud
+  // share link for the preset shortcut, created once on the user's own
+  // iPhone (Shortcuts -> share -> Copy iCloud Link) and pasted here.
+  // Opening it goes straight to the Add Shortcut screen, all parameters
+  // pre-wired. Empty = not set up yet; button falls back to manual steps.
+  // Build-time `shortcuts sign` cannot work on Codemagic: it requires a
+  // Mac signed into iCloud, and CI Macs have no iCloud account.
+  static let icloudShareURLString = "https://www.icloud.com/shortcuts/56155c8501824f2f84edb84ed7bd1059"
+  static var icloudShareURL: URL? {
+    let t = icloudShareURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard t.hasPrefix("https://www.icloud.com/shortcuts/") else { return nil }
+    return URL(string: t)
+  }
   static var signedFileURL: URL? {
     Bundle.main.url(forResource: "LinguaBridgeScreenshotTranslate", withExtension: "shortcut")
   }
@@ -1230,10 +1281,11 @@ struct ShortcutInstallButton: View {
     VStack(alignment: .leading, spacing: 6) {
       Button {
         if let file = ShortcutInstall.preparedShareFile() { shareFile = file }
+        else if let link = ShortcutInstall.icloudShareURL { openURL(link) }
         else { failed = true; showManual = true }
       } label: { Label("安装快捷指令", systemImage: "bolt.fill") }
-      if ShortcutInstall.signedFileURL == nil || failed {
-        Text("此安装包未带签名快捷指令，请手动添加：打开「快捷指令」新建，添加「截屏」，再添加本 App 的「自动翻译整屏截图」，把截屏结果选为截图参数。")
+      if ShortcutInstall.signedFileURL == nil && ShortcutInstall.icloudShareURL == nil || failed {
+        Text("手动添加（二选一）：①「快捷指令」新建→「截屏」→搜「自动翻译整屏截图」（本 App 显示名为「AI 随身翻译」，搜 LinguaBridge 可能搜不到）；②搜不到就用备用：截屏→「拷贝到剪贴板」→「打开 URL」填 linguabridge://screenshot?clipboard=1。")
           .font(.caption).foregroundStyle(.secondary)
       } else {
         Text("设置已全部预置，点「安装快捷指令」后选「快捷指令」，再点「添加快捷指令」即可。")
@@ -1249,7 +1301,7 @@ struct ShortcutInstallButton: View {
       }
       Button("好", role: .cancel) {}
     } message: {
-      Text("此安装包未带签名快捷指令（构建机签名失败）。请在「快捷指令」里新建：添加「截屏」，再添加本 App 的「自动翻译整屏截图」，把截屏结果选为截图参数。")
+      Text("在「快捷指令」新建：截屏→搜「自动翻译整屏截图」（App 显示名「AI 随身翻译」）；搜不到改用：截屏→拷贝到剪贴板→打开 URL：linguabridge://screenshot?clipboard=1。")
     }
   }
 }
@@ -1518,6 +1570,8 @@ struct ExportedScreenshot: Transferable {
 // Unified mode-selection page: region / screen / file (photo entry lives
 // on the translation home and opens the camera directly).
 @MainActor struct ScreenTranslationView: View {
+  var onExitHome: (() -> Void)?
+  var resetToken: Int = 0
   // Internal capture routes; the user first picks one of the pages below,
   // then chooses engine and options on that page before starting. Screen
   // page covers screenshot + shortcut.
@@ -1534,7 +1588,7 @@ struct ExportedScreenshot: Transferable {
       switch self {
       case .photo: return "拍照或从相册选图，识别文字后翻译"
       case .region: return "框选区域持续识别，字幕与画中画设置都在这里"
-      case .screen: return "整屏截图或快捷指令截图，译文原位覆盖"
+      case .screen: return "快捷指令截屏后自动翻译，译文原位覆盖"
       case .file: return "PDF、txt、md、docx 等文件提取文字后翻译"
       }
     }
@@ -1674,7 +1728,9 @@ struct ExportedScreenshot: Transferable {
     case .photo: break
     case .region: mode = .region
     case .screen:
-      if mode == .region { mode = .full }
+      // Shortcut/back-tap is the only screen-translation entry; the
+      // manual "choose a screenshot" route was removed as redundant.
+      mode = .shortcut
       // Screen translation source is always automatic; shortcut results
       // overlay in place when the user jumps back into the app.
       fullFromID = "auto"; shortcutFromID = "auto"; positioned = true; automaticAllowed = true
@@ -1752,7 +1808,9 @@ struct ExportedScreenshot: Transferable {
     Group {
       if page == .photo {
         ScreenshotView(local: photoLocal, remote: photoRemote, embedded: true,
-                       onBack: { page = nil }).environmentObject(store)
+                       onBack: { page = nil },
+                       onExitHome: { page = nil; if let onExitHome { onExitHome() } else { dismiss() } })
+          .environmentObject(store)
       } else {
         screenBody
       }
@@ -1848,29 +1906,12 @@ struct ExportedScreenshot: Transferable {
           }
         } else {
           Section("屏幕翻译") {
-            Picker("截图来源", selection: Binding(
-              get: { mode == .shortcut ? Mode.shortcut : Mode.full },
-              set: { choice in
-                // Re-tapping 快捷指令 clears any stale/fake last task and
-                // starts a fresh one from the pending screenshot.
-                if choice == .shortcut && mode == .shortcut { receive(forceNew: true) }
-                else { mode = choice; if choice == .shortcut { receive() } }
-              })) {
-              Text("选择截图").tag(Mode.full)
-              Text("快捷指令").tag(Mode.shortcut)
-            }.pickerStyle(.segmented)
             Toggle("译文原位覆盖", isOn: $positioned).disabled(busy)
-            if mode == .shortcut {
-              ShortcutInstallButton()
-              if pendingAutomatic != nil {
-                Button("放弃待翻译截图", role: .destructive) { discardPending() }.disabled(busy)
-              }
-            } else {
-              PhotosPicker(selection: $photo, matching: .images) {
-                Label("选择整屏截图并翻译", systemImage: "photo.on.rectangle")
-              }
-              Text("选好上方引擎后选择截图，自动识别原文语言并翻译；译文直接覆盖在原文字位置。")
-                .font(.caption).foregroundStyle(.secondary)
+            ShortcutInstallButton()
+            Text("安装快捷指令后，在其他 App 里背部轻点两下（或运行快捷指令）即可截屏并跳回本 App 自动翻译，译文直接覆盖在原文字位置。")
+              .font(.caption).foregroundStyle(.secondary)
+            if pendingAutomatic != nil {
+              Button("放弃待翻译截图", role: .destructive) { discardPending() }.disabled(busy)
             }
             if let image {
               ZoomedScreenshotCanvas(image: image, lines: lines,
@@ -1899,7 +1940,7 @@ struct ExportedScreenshot: Transferable {
         }
       }.background { AppleFeatureTranslationHost(translator: appleTranslator) }
         .sheet(isPresented: $showCaptureRegion) {
-          RegionCaptureView(crop: crop).environmentObject(store)
+          RegionCaptureView(crop: crop, autoStart: true).environmentObject(store)
         }
         .sheet(isPresented: $showHistory) { HistoryView().environmentObject(store) }
         .sheet(isPresented: $showPacks) {
@@ -1940,6 +1981,12 @@ struct ExportedScreenshot: Transferable {
           }
         }
         .onAppear { inboxActive = true; normalizeIndependentEngines(); automaticAllowed = true; receive() }
+        .onChange(of: resetToken) { _, _ in
+          // Re-tapping the 区域翻译 tab returns to the mode home page.
+          if fileTask != nil { cancelFileTranslation() }
+          if busy { cancel() }
+          page = nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: ScreenshotInbox.notification).receive(on: DispatchQueue.main)) { _ in receive() }
         .onChange(of: photo) { _, item in
           guard let item else { return }

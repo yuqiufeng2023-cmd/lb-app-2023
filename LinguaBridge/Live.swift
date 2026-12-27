@@ -2792,6 +2792,7 @@ private final class LiveViewLifetime: ObservableObject {
   }
   private func cancelEditing() {
     if typingBusy { cancelTextRequest() }
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     editing = nil
     draft = ""; draftBaseline = ""; draftComposing = false; draftWarning = ""; draftPreview = nil
   }
@@ -2999,6 +3000,9 @@ private final class LiveViewLifetime: ObservableObject {
         Text(isEditing ? (lang.id.hasPrefix("it") ? "Testo" : "输入") : (autoDisplay ? (lang.id.hasPrefix("it") ? "Sottotitoli" : "双向字幕") : (lang.id.hasPrefix("it") ? (isSource ? "Originale" : "Traduzione") : (isSource ? "原文" : "译文"))))
           .font(.caption).foregroundStyle(.secondary)
         Spacer(minLength: 0)
+        if isEditing {
+          Button("取消") { cancelEditing() }.font(.headline)
+        }
       }
       if isEditing {
         // Inline editor in this panel, like the home page: return sends
@@ -3072,7 +3076,7 @@ private final class LiveViewLifetime: ObservableObject {
       ZStack {
         HStack(spacing: 2) {
           smallControl("keyboard", isEditing ? "取消输入" : "输入\(lang.name)文字",
-            disabled: activeOrLaunching || typingBusy || isOtherSideEditing || (isEditing && draftComposing)) {
+            disabled: isEditing ? false : (activeOrLaunching || typingBusy || isOtherSideEditing)) {
             if isEditing { cancelEditing() } else { beginEditing(localSide) }
           }
           smallControl("speaker.wave.2", "朗读\(lang.name)字幕",

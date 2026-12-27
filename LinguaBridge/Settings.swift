@@ -754,6 +754,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
   @State private var modelSearch = ""
   @State private var busy = false
   @State private var status = ""
+  @State private var statusIsError = false
   @State private var error = ""
   @State private var confirmDelete = false
   @State private var confirmMigration = false
@@ -786,6 +787,25 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
             .autocorrectionDisabled().keyboardType(.URL).disabled(isApple)
           SecureField("API Key", text: $key).textInputAutocapitalization(.never)
             .autocorrectionDisabled().disabled(scope == nil || isApple || isMyMemory)
+          // Test + model list right under the key field, where the user
+          // looks after pasting a key -- not buried at the page bottom.
+          HStack(spacing: 12) {
+            Button { startNetwork(testing: true) } label: {
+              Label("测试连通", systemImage: "checkmark.shield")
+            }.buttonStyle(.borderedProminent).disabled(busy)
+            Button { startNetwork(testing: false) } label: {
+              Label("获取模型列表", systemImage: "list.bullet")
+            }.buttonStyle(.bordered).disabled(busy || isApple || isLocal)
+            if busy { ProgressView() }
+          }
+          if !status.isEmpty {
+            Text(status).font(.footnote).textSelection(.enabled)
+              .foregroundStyle(statusIsError ? .red : .green)
+          }
+          Text(isLocal ? "本地AI无需密钥：先在设置「本地AI模型」下载模型，再点测试连通验证端侧翻译。"
+            : isApple ? "苹果AI端侧运行，无需密钥，点测试连通验证。"
+            : "填好地址和密钥后先点「测试连通」；「获取模型列表」拉取该接口可用模型点选，拉取失败可手动填 Model ID。测试会发一条短翻译请求，可能产生极少量费用。")
+            .font(.caption).foregroundColor(.secondary)
           if isMyMemory {
             Text("MyMemory 免费翻译记忆：无需 API Key（匿名约 5000 字符/天），文字会发送至 MyMemory 服务器。")
               .font(.caption).foregroundColor(.secondary)
@@ -869,11 +889,6 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
               Label(m, systemImage: "star.fill")
             }
           }
-          Button {
-            startNetwork(testing: false)
-          } label: {
-            Label(provider.mode == .googleTranslate ? "查看支持的 NMT 模型" : "从服务商获取最新模型", systemImage: "arrow.clockwise")
-          }.disabled(busy || isApple)
           if !models.isEmpty {
             TextField("搜索模型", text: $modelSearch).textInputAutocapitalization(.never)
               .autocorrectionDisabled()
@@ -931,15 +946,6 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
           }
           Text("默认不传入可选参数；某些推理模型不支持温度或输出参数，遇到错误可关闭。适用于普通文字接口，不影响实时接口。").font(.caption)
             .foregroundColor(.secondary)
-        }
-        Section("连接测试") {
-          Button {
-            startNetwork(testing: true)
-          } label: {
-            Label(isApple ? "测试苹果AI端侧翻译（意大利语 → 中文）" : "测试意大利语 → 中文", systemImage: "checkmark.shield")
-          }.disabled(busy)
-          if busy { ProgressView() }
-          if !status.isEmpty { Text(status).font(.footnote).textSelection(.enabled) }
         }
         if exists && store.providers.count > 1 {
           Section { Button("删除此服务商", role: .destructive) { confirmDelete = true }.disabled(busy) }
@@ -1164,7 +1170,8 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
     let id = UUID()
     networkID = id
     busy = true
-    status = ""
+    status = testing ? "正在测试连通（意大利语 → 中文）…" : "正在获取模型列表…"
+    statusIsError = false
     let api = TranslationAPI(provider: provider, key: effective)
     networkTask = Task {
       defer {
@@ -1179,18 +1186,19 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
           let t = try await api.translate(
             "Buongiorno, quanto costa?", from: "Italian", to: "Simplified Chinese")
           guard networkID == id, !Task.isCancelled else { return }
-          status = "测试成功：\(t)"
+          status = "✓ 连通成功，密钥与地址可用。测试译文：\(t)"
         } else {
           let list = try await api.models()
           guard networkID == id, !Task.isCancelled else { return }
           models = list
-          status = api.provider.mode == .googleTranslate ? "内置 NMT 模型；请点击测试翻译验证密钥" : api.provider.mode == .myMemory ? "MyMemory 免费引擎，无需密钥；请点击测试翻译" : api.provider.mode == .microsoftTranslate ? "模型字段填 Azure 区域；请点击测试翻译验证密钥" : api.provider.mode == .deepL ? "DeepL 无需模型；请点击测试翻译验证密钥" : api.provider.mode == .baiduTranslate ? "模型字段填 APP ID；请点击测试翻译验证密钥" : (list.isEmpty ? "没有返回模型，请手动输入 Model ID" : "获取了 \(list.count) 个模型")
+          status = api.provider.mode == .googleTranslate ? "✓ Google 使用内置 NMT 模型，无需选模型；点测试连通验证密钥" : api.provider.mode == .myMemory ? "✓ MyMemory 免费引擎，无需密钥；点测试连通" : api.provider.mode == .microsoftTranslate ? "✓ 微软模型字段填 Azure 区域（如 global）；点测试连通验证密钥" : api.provider.mode == .deepL ? "✓ DeepL 无需选模型；点测试连通验证密钥" : api.provider.mode == .baiduTranslate ? "✓ 百度模型字段填 APP ID；点测试连通验证密钥" : (list.isEmpty ? "接口没有返回模型，请手动输入 Model ID" : "✓ 获取了 \(list.count) 个模型，在下方「普通翻译模型」列表点选，或手动输入")
         }
       } catch {
         guard networkID == id, !Task.isCancelled else { return }
         // Explicit local diagnostic only; never export server payloads or credentials.
-        if let appError = error as? AppError { self.error = "\(appError.message) [\(appError.diagnosticCode)]" }
-        else { self.error = "请求失败，请检查连接或配置 [LB-unspecified]" }
+        statusIsError = true
+        if let appError = error as? AppError { status = "✗ 失败：\(appError.message) [\(appError.diagnosticCode)]。已填的模型保留，可手动输入 Model ID 后再测试。" }
+        else { status = "✗ 请求失败，请检查网络、地址和密钥 [LB-unspecified]。已填的模型保留，可手动输入 Model ID 后再测试。" }
       }
     }
   }

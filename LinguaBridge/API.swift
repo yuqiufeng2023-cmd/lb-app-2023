@@ -2329,6 +2329,7 @@ struct TranslationAPI {
   }
   func models() async throws -> [String] {
     if provider.isAppleFoundationModels { return [AppleFoundationModelsEngine.modelID] }
+    if provider.isLocalLLM { return ["local-llm"] }
     if provider.mode == .googleTranslate { return ["nmt"] }
     if provider.mode == .myMemory { return ["mymemory"] }
     if provider.mode == .microsoftTranslate { return ["global"] }

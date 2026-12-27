@@ -70,18 +70,34 @@ xcodebuild -project LinguaBridge.xcodeproj -scheme LinguaBridge "${package_flags
 printf 'simulator=%s\ndevice=%s\n' "$sim" "$device" | tee "$out/build-status.txt"
 if [[ $sim -ne 0 || $device -ne 0 ]]; then echo 'ERROR: Build failed; inspect both logs and xcresult bundles.' >&2; exit 1; fi
 # Sign the preset screenshot shortcut and embed it in the device app.
-# iOS 15+ rejects unsigned .shortcut files however delivered, and signing
-# is only possible on macOS (`shortcuts sign`). Non-fatal: if signing is
-# unavailable on this builder the app shows manual steps instead.
+# iOS 15+ rejects unsigned .shortcut files however delivered. Signing
+# (`shortcuts sign --mode anyone`) contacts Apple and requires the Mac to
+# be signed into iCloud; Codemagic/CI Macs have no iCloud account, which
+# is why signing there always failed (the old script hid the real error
+# in shortcut-sign.log). Two supported routes, in order:
+#  1. Shortcuts/signed-shortcut.b64 -- a shortcut signed ONCE on any Mac
+#     signed into iCloud (or exported from an iPhone), base64-encoded so
+#     it survives the UTF-8-only repo sync. Decoded and embedded as-is.
+#  2. `shortcuts sign` on this builder (works only with iCloud signed in).
+# If neither works the app falls back to its iCloud share link constant,
+# then to manual steps. The real signing error is printed, not swallowed.
 device_app="$out/derived-device/Build/Products/Release-iphoneos/LinguaBridge.app"
-if command -v shortcuts >/dev/null && shortcuts sign --mode anyone \
+shortcut_dest="$device_app/LinguaBridgeScreenshotTranslate.shortcut"
+rm -f "$shortcut_dest"
+if [[ -f "$PWD/Shortcuts/signed-shortcut.b64" ]] && \
+   base64 --decode < "$PWD/Shortcuts/signed-shortcut.b64" > "$shortcut_dest" 2>"$out/shortcut-sign.log" && \
+   [[ -s "$shortcut_dest" ]] && [[ "$(head -c 1 "$shortcut_dest")" != "<" ]]; then
+  echo 'Preset shortcut embedded from Shortcuts/signed-shortcut.b64 (pre-signed).' | tee -a "$out/shortcut-sign.log"
+elif command -v shortcuts >/dev/null && shortcuts sign --mode anyone \
     --input "$PWD/Shortcuts/LinguaBridgeScreenshotTranslate.shortcut" \
-    --output "$device_app/LinguaBridgeScreenshotTranslate.shortcut" \
-    >"$out/shortcut-sign.log" 2>&1; then
+    --output "$shortcut_dest" >"$out/shortcut-sign.log" 2>&1; then
   echo 'Preset shortcut signed and embedded.' | tee -a "$out/shortcut-sign.log"
 else
-  rm -f "$device_app/LinguaBridgeScreenshotTranslate.shortcut"
-  echo 'WARNING: preset shortcut signing failed; app will show manual steps.' | tee -a "$out/shortcut-sign.log" >&2
+  rm -f "$shortcut_dest"
+  echo 'WARNING: preset shortcut signing failed; app will use iCloud link/manual steps.' | tee -a "$out/shortcut-sign.log" >&2
+  echo '--- shortcuts sign output (real error) ---' >&2
+  cat "$out/shortcut-sign.log" >&2 || true
+  echo '--- end shortcuts sign output ---' >&2
 fi
 # Xcode embeds some Swift runtime compatibility libraries (e.g.
 # libswiftCompatibilitySpan.dylib) as fat binaries; the unsigned IPA must

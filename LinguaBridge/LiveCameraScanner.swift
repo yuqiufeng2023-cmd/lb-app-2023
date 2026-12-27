@@ -14,6 +14,7 @@ import AVFoundation
   // Page engine passed in (photo page choice), not the global active one.
   let pageProvider: Provider?
   let localFirst: Bool
+  var onExitHome: (() -> Void)?
   @State private var fromID: String
   @State private var toID: String
   @State private var permitted = false
@@ -41,10 +42,12 @@ import AVFoundation
   @State private var liveBusy = false
   @StateObject private var appleTranslator = AppleFeatureTranslator()
   init(from: Language, to: Language, provider: Provider? = nil, localFirst: Bool = false,
+       onExitHome: (() -> Void)? = nil,
        selected: @escaping (String) -> Void) {
     self.selected = selected
     self.pageProvider = provider
     self.localFirst = localFirst
+    self.onExitHome = onExitHome
     _fromID = State(initialValue: from.id); _toID = State(initialValue: to.id)
   }
   private var engineProvider: Provider { pageProvider ?? store.current }
@@ -132,7 +135,7 @@ import AVFoundation
         CameraBackExitBar(onBack: {
           if !recognized.isEmpty { cancel(); recognized = ""; translated = ""; message = ""; refreshCamera() }
           else { cancel(); dismiss() }
-        }, onExit: { cancel(); dismiss() }).padding(12)
+        }, onExit: { cancel(); if let onExitHome { onExitHome() } else { dismiss() } }).padding(12)
       }.background { AppleFeatureTranslationHost(translator: appleTranslator) }
         .navigationTitle("实时相机翻译").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { cancel(); dismiss() } } }

@@ -64,6 +64,11 @@ private struct RegionCapturePollKey: Equatable {
   @Environment(\.scenePhase) private var phase
   @Environment(\.isSceneCaptured) private var sceneCaptured
   let crop: ScreenCropRegion
+  // Presented from the region page's 开始区域翻译 button: settings were
+  // already chosen there, so start broadcast+PiP immediately instead of
+  // showing another settings page.
+  var autoStart = false
+  @State private var autoStarted = false
   @AppStorage("regionSourceV110") private var sourceID = "it-IT"
   @AppStorage("regionTargetV110") private var targetID = "zh-CN"
   @AppStorage("regionEngineV110") private var regionEngineID = FeatureTranslationEngine.currentID
@@ -186,32 +191,81 @@ private struct RegionCapturePollKey: Equatable {
   var body: some View {
     NavigationStack { captureLifecycle }
   }
+  // One clean start page: language/engine/subtitle settings live on the
+  // region page and are only summarised here, never duplicated.
   private var captureForm: some View {
       Form {
-        captureSection
-        foregroundSection
-        subtitleSection
-        offlineReturnSection
-        livePiPSection
-        independentPiPSection
-        channelSection
+        Section("区域翻译") {
+          LabeledContent("原文 → 译文", value: "\(regionLanguageName(sourceID)) → \(regionLanguageName(targetID))")
+          LabeledContent("翻译引擎", value: engineDescription)
+          Text("状态：\(crossAppState.label)").font(.caption)
+          Text("点开始后按提示授权系统广播（录屏），再切到其他 App，选定区域的译文会以画中画小窗显示。结束时点停止，并请在控制中心停止系统广播。")
+            .font(.caption).foregroundStyle(.secondary)
+          if dynamicPackRequest != nil {
+            HStack { ProgressView(); Text("正在检查语言包…").font(.caption) }
+            Button("取消语言包检查", role: .cancel) { cancelDynamicPackCheck() }
+          }
+          if !dynamicPackStatus.isEmpty { Text(dynamicPackStatus).font(.caption) }
+          if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
+          if armed != nil || pipSelection != nil {
+            Button("停止区域翻译", role: .destructive) { stop(); pipSelection = nil }
+          }
+        }
       }.background { AppleFeatureTranslationHost(translator: apple) }
-        .navigationTitle("跨应用区域翻译")
+        .navigationTitle("区域翻译")
         .onAppear {
           if independentEngineID.isEmpty { independentEngineID = FeatureTranslationEngine.appleID }
+          if autoStart && !autoStarted {
+            autoStarted = true
+            // Let the sheet finish presenting before the PiP sheet /
+            // confirmation dialog is requested.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { startDynamic() }
+          }
         }
         .safeAreaInset(edge: .bottom) {
-          HStack(spacing: 12) {
-            Button { if armed == nil { prepare() } } label: {
-              Label("开始区域翻译", systemImage: "crop")
-                .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
-            }.buttonStyle(.borderedProminent)
-              .disabled(channel == nil || !foregroundActive || sceneCaptured || pipSelection != nil)
-            if armed != nil, let bundle = Bundle.main.bundleIdentifier {
-              RegionSystemPicker(extensionID: bundle + ".BroadcastOCR").frame(width: 50, height: 50)
-            }
-          }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+          // Never grey-dead: tapping always either starts or explains why.
+          Button {
+            if armed != nil || pipSelection != nil { stop(); pipSelection = nil }
+            else { startDynamic() }
+          } label: {
+            Label(armed != nil || pipSelection != nil ? "停止区域翻译" : "开始区域翻译",
+                  systemImage: armed != nil || pipSelection != nil ? "stop.fill" : "crop")
+              .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+          }.buttonStyle(.borderedProminent)
+            .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
         }
+        .confirmationDialog("允许本次画中画字幕向所选服务发送区域识别文字？", isPresented: $dynamicCloudConfirmation, titleVisibility: .visible, presenting: dynamicCloudPending) { ticket in
+          Button("允许本次云端字幕") { confirmDynamicCloud(ticket) }
+          Button("取消", role: .cancel) { dynamicCloudPending = nil }
+        } message: { ticket in
+          Text("\(ticket.cloud.provider.name) · \(ticket.cloud.provider.model)\n发送 OCR 原文及翻译请求参数，不发送屏幕图片或音频，可能产生费用。")
+        }
+  }
+  // Direct start using the region page's language/engine: Apple offline
+  // checks packs then arms broadcast+PiP; a cloud engine asks once for
+  // consent, then arms. Unsupported combinations explain themselves.
+  private func startDynamic() {
+    error = ""
+    guard channel != nil else {
+      error = "共享容器不可用：请检查主 App 与广播扩展的全能签 App Group 权限是否一致。"; return
+    }
+    guard foregroundActive, !sceneCaptured else {
+      error = "请先停止其他系统广播或投屏，再开始区域翻译。"; return
+    }
+    guard let pair = dynamicPair else {
+      error = RegionCrossAppSupportText.unsupported(sourceName: regionLanguageName(sourceID), targetName: regionLanguageName(targetID)); return
+    }
+    guard canCheckDynamicPacks else {
+      error = "当前状态不能开始，请先停止正在进行的区域翻译或其他录屏后重试。"; return
+    }
+    if dynamicAppleAllowed {
+      dynamicPackStatus = "正在检查所选语言包…"
+      dynamicPackRequest = .init(pair: pair)
+    } else if dynamicProvider != nil {
+      requestDynamicCloud()
+    } else {
+      error = "当前区域引擎不能用于跨应用字幕；请在区域翻译页改选 Apple 离线翻译或有效的云端引擎。"
+    }
   }
   private var capturePresentation: some View {
     captureForm
@@ -262,7 +316,7 @@ private struct RegionCapturePollKey: Equatable {
         }
   }
   private var captureToolbar: some ToolbarContent {
-    ToolbarItem(placement: .confirmationAction) { Button("完成") { stop(); dismiss() } }
+    ToolbarItem(placement: .confirmationAction) { Button("停止") { stop(); pipSelection = nil; dismiss() } }
   }
   private var captureLifecycle: some View {
     captureConfiguration

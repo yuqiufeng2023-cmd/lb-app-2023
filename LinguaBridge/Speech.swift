@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CoreText
 import ImageIO
 import Speech
 import SwiftUI
@@ -515,39 +516,68 @@ import Vision
     }
     resourceSafety.audioOwner = owner; return true
   }
+  // AVAudioSession activation is a synchronous IPC to the audio daemon;
+  // on first use after launch it can block for tens of seconds. It ran
+  // on the main actor inside speak(), which froze the whole UI after
+  // the first translation (text/photo/screen all auto-speak), with the
+  // result already on screen and taps dead. All session activation,
+  // deactivation and synthesizer calls now run on this serial queue;
+  // a generation counter drops queued speech superseded by stop/new.
+  private let playbackQueue = DispatchQueue(label: "LinguaBridge.Playback", qos: .userInitiated)
+  private var playbackGeneration = 0
   private func releaseAudio() {
     guard let owner = resourceSafety.audioOwner else { return }
     resourceSafety.audioOwner = nil
     let activated = resourceSafety.audioActive; resourceSafety.audioActive = false
     guard MediaWorkerGate.shared.owns(owner) else { return }
-    if activated { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+    if activated {
+      playbackQueue.async {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      }
+    }
     MediaWorkerGate.shared.release(owner)
   }
   func stopPlayback() {
+    playbackGeneration += 1
     let current = playing
-    speaker.stopSpeaking(at: .immediate)
+    let speaker = self.speaker
+    playbackQueue.async { speaker.stopSpeaking(at: .immediate) }
     if let current = current { finishPlayback(current) }
   }
   func speak(_ text: String, locale: String) {
     guard !recording, !starting, !text.isEmpty else { return }
     stopPlayback()
     guard acquireAudio() else { return }
-    do {
-      try AVAudioSession.sharedInstance().setCategory(
-        .playback, mode: .spokenAudio, options: [.duckOthers])
-      try AVAudioSession.sharedInstance().setActive(true)
-      resourceSafety.audioActive = true
-    } catch {
-      releaseAudio()
-      self.error = "朗读音频启动失败"
-      return
-    }
+    playbackGeneration += 1
+    let generation = playbackGeneration
+    let speaker = self.speaker
+    let rate = Float(SafeNumericPreference.bounded(UserDefaults.standard.object(forKey: "speechRate") as? Double ?? 0.5, in: 0.35...0.65, fallback: 0.5))
+    let pitch = Float(SafeNumericPreference.bounded(UserDefaults.standard.object(forKey: "speechPitch") as? Double ?? 1.0, in: 0.8...1.2, fallback: 1.0))
     let u = AVSpeechUtterance(string: text)
-    u.voice = SpeechVoices.selected(locale: locale)
-    u.rate = Float(SafeNumericPreference.bounded(UserDefaults.standard.object(forKey: "speechRate") as? Double ?? 0.5, in: 0.35...0.65, fallback: 0.5))
-    u.pitchMultiplier = Float(SafeNumericPreference.bounded(UserDefaults.standard.object(forKey: "speechPitch") as? Double ?? 1.0, in: 0.8...1.2, fallback: 1.0))
+    u.rate = rate
+    u.pitchMultiplier = pitch
     playing = u
-    speaker.speak(u)
+    playbackQueue.async { [weak self] in
+      do {
+        try AVAudioSession.sharedInstance().setCategory(
+          .playback, mode: .spokenAudio, options: [.duckOthers])
+        try AVAudioSession.sharedInstance().setActive(true)
+      } catch {
+        Task { @MainActor [weak self] in
+          guard let self, self.playbackGeneration == generation else { return }
+          self.playing = nil
+          self.releaseAudio()
+          self.error = "朗读音频启动失败"
+        }
+        return
+      }
+      u.voice = SpeechVoices.selected(locale: locale)
+      Task { @MainActor [weak self] in
+        guard let self, self.playbackGeneration == generation, self.playing === u else { return }
+        self.resourceSafety.audioActive = true
+        self.playbackQueue.async { speaker.speak(u) }
+      }
+    }
   }
 }
 
@@ -997,13 +1027,16 @@ extension ImageOCR {
       context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
       context.fill(CGRect(x: 0, y: 0, width: width, height: height))
       // Real glyphs, not bars: bars may skip the recognition/correction
-      // models the first real photo then has to cold-load.
-      UIGraphicsPushContext(context)
-      let attrs: [NSAttributedString.Key: Any] = [
-        .font: UIFont.systemFont(ofSize: 28), .foregroundColor: UIColor.black]
-      ("Buongiorno 你好世界" as NSString).draw(at: CGPoint(x: 16, y: 16), withAttributes: attrs)
-      ("Grazie mille 谢谢" as NSString).draw(at: CGPoint(x: 16, y: 60), withAttributes: attrs)
-      UIGraphicsPopContext()
+      // models the first real photo then has to cold-load. CoreText
+      // drawing only: UIKit text drawing off the main thread is unsafe.
+      let font = CTFontCreateWithName("Helvetica" as CFString, 28, nil)
+      for (line, y) in [("Buongiorno 你好世界", 84.0), ("Grazie mille 谢谢", 40.0)] {
+        let attributed = NSAttributedString(string: line, attributes: [
+          .font: font, .foregroundColor: CGColor(red: 0, green: 0, blue: 0, alpha: 1)])
+        let ctLine = CTLineCreateWithAttributedString(attributed)
+        context.textPosition = CGPoint(x: 16, y: y)
+        CTLineDraw(ctLine, context)
+      }
       guard let image = context.makeImage() else { return }
       let request = VNRecognizeTextRequest()
       request.recognitionLevel = .accurate
