@@ -946,7 +946,7 @@ enum ImageOCR {
       let r = VNRecognizeTextRequest()
       r.recognitionLevel = .accurate
       r.recognitionLanguages = try Self.supportedLanguages(languages, request: r)
-      r.automaticallyDetectsLanguage = true
+      r.automaticallyDetectsLanguage = false
       r.usesLanguageCorrection = true
       try cancellation.install(r)
       try cancellation.check()
@@ -996,14 +996,19 @@ extension ImageOCR {
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
       context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
       context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-      context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
-      for row in 0..<4 {
-        context.fill(CGRect(x: 16, y: 16 + row * 26, width: 220 - row * 30, height: 10))
-      }
+      // Real glyphs, not bars: bars may skip the recognition/correction
+      // models the first real photo then has to cold-load.
+      UIGraphicsPushContext(context)
+      let attrs: [NSAttributedString.Key: Any] = [
+        .font: UIFont.systemFont(ofSize: 28), .foregroundColor: UIColor.black]
+      ("Buongiorno 你好世界" as NSString).draw(at: CGPoint(x: 16, y: 16), withAttributes: attrs)
+      ("Grazie mille 谢谢" as NSString).draw(at: CGPoint(x: 16, y: 60), withAttributes: attrs)
+      UIGraphicsPopContext()
       guard let image = context.makeImage() else { return }
       let request = VNRecognizeTextRequest()
       request.recognitionLevel = .accurate
       request.recognitionLanguages = ["zh-Hans", "it-IT", "en-US"]
+      request.automaticallyDetectsLanguage = false
       request.usesLanguageCorrection = true
       try? VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
     }
@@ -1048,8 +1053,20 @@ extension ImageOCR {
     else { return nil }
     return UIImage(cgImage: thumb)
   }
+  private static let supportedLock = NSLock()
+  private static var supportedCache: [String]?
   static func supportedLanguages(_ selected: [String], request: VNRecognizeTextRequest) throws -> [String] {
-    guard let supported = try? request.supportedRecognitionLanguages(), !supported.isEmpty else {
+    supportedLock.lock(); let cached = supportedCache; supportedLock.unlock()
+    let supported: [String]
+    if let cached { supported = cached }
+    else {
+      guard let fresh = try? request.supportedRecognitionLanguages(), !fresh.isEmpty else {
+        throw AppError(message: "无法查询系统支持的文字识别语言，请稍后重试")
+      }
+      supportedLock.lock(); supportedCache = fresh; supportedLock.unlock()
+      supported = fresh
+    }
+    guard !supported.isEmpty else {
       throw AppError(message: "无法查询系统支持的文字识别语言，请稍后重试")
     }
     let result = ImageOCRLanguagePolicy.select(selected, supported: supported)
@@ -1107,7 +1124,7 @@ extension ImageOCR {
       let r = VNRecognizeTextRequest()
       r.recognitionLevel = .accurate
       r.recognitionLanguages = try Self.supportedLanguages(languages, request: r)
-      r.automaticallyDetectsLanguage = true
+      r.automaticallyDetectsLanguage = false
       r.usesLanguageCorrection = true
       try cancellation.install(r)
       try cancellation.check()

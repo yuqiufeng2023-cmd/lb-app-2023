@@ -18,17 +18,17 @@ import Foundation
     check(SafeNumericPreference.bounded(.nan, in: 1...3, fallback: 1.5) == 1.5, "silence")
     check(SafeNumericPreference.bounded(2, in: 0.8...1.2, fallback: 1) == 1.2, "pitch")
     let supported = ["en-US", "zh-Hant", "zh-Hans", "it-IT", "pt-BR", "pt", "ja-JP"]
-    check(ImageOCRLanguagePolicy.select(["it-IT", "zh-CN"], supported: supported) == ["it-IT", "zh-Hans", "en-US", "pt-BR", "ja-JP"], "priority, dedup and widened candidates")
-    check(ImageOCRLanguagePolicy.select(["zh-TW", "it-IT"], supported: supported) == ["zh-Hant", "it-IT", "en-US", "pt-BR", "ja-JP"], "traditional without simplified default")
+    check(ImageOCRLanguagePolicy.select(["it-IT", "zh-CN"], supported: supported) == ["it-IT", "zh-Hans", "en-US"], "priority and dedup, no widened scripts")
+    check(ImageOCRLanguagePolicy.select(["zh-TW", "it-IT"], supported: supported) == ["zh-Hant", "it-IT", "en-US"], "traditional without simplified default")
     check(ImageOCRLanguagePolicy.select(["zh-TW"], supported: ["zh-Hans"]).isEmpty, "no script substitution")
     check(ImageOCRLanguagePolicy.match("zh-Hans", supported: ["zh-Hant"]) == nil, "no reverse substitution")
     check(ImageOCRLanguagePolicy.match("PT_pt", supported: supported) == "pt", "generic before region")
     check(ImageOCRLanguagePolicy.match("zh_HK", supported: supported) == "zh-Hant", "script alias")
     check(ImageOCRLanguagePolicy.match("JA_jp", supported: supported) == "ja-JP", "normalized tag")
     check(ImageOCRLanguagePolicy.select(["it-IT"], supported: []).isEmpty, "no fabricated support")
-    check(ImageOCRLanguagePolicy.select([], supported: supported) == ["zh-Hans", "it-IT", "en-US", "zh-Hant", "pt-BR", "ja-JP"], "default priorities plus widened candidates")
+    check(ImageOCRLanguagePolicy.select([], supported: supported) == ["zh-Hans", "it-IT", "en-US"], "default priorities only")
     check(ImageOCRLanguagePolicy.select(["ja-JP"], supported: ["ja-JP"]) == ["ja-JP"], "other languages")
-    check(ImageOCRLanguagePolicy.select(["zh-CN", "zh-TW"], supported: supported) == ["zh-Hans", "zh-Hant", "it-IT", "en-US", "pt-BR", "ja-JP"], "explicit both scripts")
+    check(ImageOCRLanguagePolicy.select(["zh-CN", "zh-TW"], supported: supported) == ["zh-Hans", "zh-Hant", "it-IT", "en-US"], "explicit both scripts")
     // Widened multilingual candidate set: full input maps to the Vision subset.
     let fullVision = ["zh-Hans", "zh-Hant", "en-US", "it-IT", "es-ES", "fr-FR", "de-DE", "ja-JP", "ko-KR", "pt-BR", "ru-RU", "ar-SA"]
     check(ImageOCRLanguagePolicy.visionLanguages(forIDs: ImageOCRLanguagePolicy.allLanguageIDs) ==
@@ -38,7 +38,7 @@ import Foundation
     check(ImageOCRLanguagePolicy.visionLanguages(forIDs: ["en-US"], preferredID: "ur-PK") == ["en-US"], "unsupported preferred not fabricated")
     check(!ImageOCRLanguagePolicy.visionLanguages(forIDs: ImageOCRLanguagePolicy.allLanguageIDs).contains { $0.hasPrefix("ur") }, "no invalid Urdu code")
     let widenedAll = ImageOCRLanguagePolicy.select([], supported: fullVision)
-    check(Set(widenedAll) == Set(fullVision) && widenedAll.count == fullVision.count, "select reaches every supported app language")
+    check(widenedAll == ["zh-Hans", "it-IT", "en-US"], "select stays narrow for first-use speed")
     check(ImageOCRLanguagePolicy.select(["ko-KR"], supported: fullVision).first == "ko-KR", "requested language first")
     check(!ImageOCRLanguagePolicy.select(["zh-TW"], supported: fullVision).contains("zh-Hans"), "explicit Traditional excludes Simplified")
     check(!ImageOCRLanguagePolicy.select(["zh-CN"], supported: fullVision).contains("zh-Hant"), "explicit Simplified excludes Traditional")

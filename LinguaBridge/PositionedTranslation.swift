@@ -390,15 +390,12 @@ enum ImageOCRLanguagePolicy {
     // Simplified merely as a default candidate.
     let scripts = Set(requested.compactMap(script))
     let defaults = scripts == ["hant"] ? ["it-IT", "en-US"] : ["zh-Hans", "it-IT", "en-US"]
-    // Widened multilingual candidates: every app language Vision supports,
-    // after the requested languages and defaults. A single explicitly
-    // requested Chinese script still excludes the other script so an
-    // explicit Simplified/Traditional choice is not diluted.
-    var widened = visionLanguages(forIDs: allLanguageIDs)
-    if scripts == ["hant"] { widened.removeAll { $0 == "zh-Hans" } }
-    if scripts == ["hans"] { widened.removeAll { $0 == "zh-Hant" } }
+    // Only requested + zh/it/en defaults: handing Vision every app
+    // language (13, incl. Arabic/Japanese/Korean/Russian scripts) made
+    // first-use accurate OCR load every script model and stall for
+    // ~a minute on device. Explicit source choices still rank first.
     var seen = Set<String>()
-    return (requested + defaults + widened).compactMap { match($0, supported: supported) }
+    return (requested + defaults).compactMap { match($0, supported: supported) }
       .filter { seen.insert(tag($0)).inserted }
   }
 }

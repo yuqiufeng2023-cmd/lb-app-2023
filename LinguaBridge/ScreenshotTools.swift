@@ -408,6 +408,7 @@ enum PhotoLanguagePolicy {
   // pages along by changing the global active provider.
   @AppStorage("photoPageEngineV1") private var photoEngineID = ""
   @AppStorage("photoLocalFirstV1") private var photoLocalFirst = false
+  @AppStorage("textAppleOfflineV110") private var globalAppleOffline = false
   @StateObject private var appleTranslator = AppleFeatureTranslator()
   @AppStorage("translationPrompt") private var screenshotPrompt = ""
   @AppStorage(TranslationPreferences.sceneKey) private var screenshotScene = "general"
@@ -433,6 +434,7 @@ enum PhotoLanguagePolicy {
   @State private var error = ""
   @State private var up = false
   @State private var busy = false
+  @State private var stage = "处理中…"
   @State private var task: Task<Void, Never>?
   @State private var requestID = UUID()
   @State private var activeTranslationID: UUID?
@@ -563,7 +565,7 @@ enum PhotoLanguagePolicy {
           }
           if busy {
             VStack(spacing: 10) {
-              ProgressView("处理中…")
+              ProgressView(stage)
               Button("取消", role: .destructive) {
                 cancel(); error = "已取消，保留已经完成的识别原文。若已发送云端请求，仍可能计费。"
               }
@@ -730,6 +732,7 @@ enum PhotoLanguagePolicy {
               }
             }
             do {
+              stage = "正在导入图片…"
               let img = try await ImageOCR.photo(item)
               guard available, requestID == id, !Task.isCancelled else { return }
               try await recognize(img, id: id, inAppImport: true)
@@ -837,7 +840,7 @@ enum PhotoLanguagePolicy {
     let detected: [PositionedLine]
     do {
       detected = try await ImageOCR.positioned(cropImage,
-        languages: PhotoLanguagePolicy.visionLanguages(for: Language.all, preferred: explicitSource))
+        languages: PhotoLanguagePolicy.visionLanguages(for: [local, remote] + Language.all.filter { $0.id == "en-US" }, preferred: explicitSource))
     } catch {
       // Keep the previous full-image text; only the empty-region outcome
       // gets the region-specific guidance.
@@ -896,13 +899,14 @@ enum PhotoLanguagePolicy {
     }
   }
   func recognize(_ img: UIImage, id: UUID, inAppImport: Bool = false) async throws {
+    stage = "正在识别文字…"
     let normalized = try await ImageOCR.upright(img)
     try Task.checkCancellation()
     guard available, requestID == id else { return }
     // Keep the last complete image/text pair until the new OCR actually succeeds.
     // Widened multilingual candidates; an explicit source language ranks first.
     let detected = try await ImageOCR.positioned(normalized,
-      languages: PhotoLanguagePolicy.visionLanguages(for: Language.all, preferred: explicitSource))
+      languages: PhotoLanguagePolicy.visionLanguages(for: [local, remote] + Language.all.filter { $0.id == "en-US" }, preferred: explicitSource))
     guard available, requestID == id, !Task.isCancelled else { return }
     image = normalized
     regionMode = false
@@ -926,6 +930,7 @@ enum PhotoLanguagePolicy {
         error = "识别文字已改变，请使用普通翻译。"; return
       }
     }
+    stage = "正在翻译…"
     let context = translationContext(positioned: positioned)
     let p = context.provider
     let src = from
@@ -953,7 +958,7 @@ enum PhotoLanguagePolicy {
         // Apple AI model not ready: automatically downgrade to Apple
         // offline (in-place per line) instead of repeating the prompt.
         let appleFallback = p.appleAIUnavailable
-        if photoLocalFirst || appleFallback {
+        if photoLocalFirst || globalAppleOffline || appleFallback {
           do {
             try await appleTranslator.requireInstalled(from: src.id, to: dst.id)
             let t: String
@@ -1219,11 +1224,13 @@ private struct ShortcutShareSheet: UIViewControllerRepresentable {
 struct ShortcutInstallButton: View {
   @State private var shareFile: URL?
   @State private var failed = false
+  @State private var showManual = false
+  @Environment(\.openURL) private var openURL
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Button {
         if let file = ShortcutInstall.preparedShareFile() { shareFile = file }
-        else { failed = true }
+        else { failed = true; showManual = true }
       } label: { Label("安装快捷指令", systemImage: "bolt.fill") }
       if ShortcutInstall.signedFileURL == nil || failed {
         Text("此安装包未带签名快捷指令，请手动添加：打开「快捷指令」新建，添加「截屏」，再添加本 App 的「自动翻译整屏截图」，把截屏结果选为截图参数。")
@@ -1235,6 +1242,14 @@ struct ShortcutInstallButton: View {
     }
     .sheet(isPresented: Binding(get: { shareFile != nil }, set: { if !$0 { shareFile = nil } })) {
       if let shareFile { ShortcutShareSheet(fileURL: shareFile) }
+    }
+    .alert("手动添加快捷指令", isPresented: $showManual) {
+      Button("打开「快捷指令」") {
+        if let url = URL(string: "shortcuts://") { openURL(url) }
+      }
+      Button("好", role: .cancel) {}
+    } message: {
+      Text("此安装包未带签名快捷指令（构建机签名失败）。请在「快捷指令」里新建：添加「截屏」，再添加本 App 的「自动翻译整屏截图」，把截屏结果选为截图参数。")
     }
   }
 }
