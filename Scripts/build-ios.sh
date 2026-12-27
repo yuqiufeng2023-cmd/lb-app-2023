@@ -87,7 +87,10 @@ fi
 # libswiftCompatibilitySpan.dylib) as fat binaries; the unsigned IPA must
 # carry thin arm64 only (Codemagic #25). Thin every fat Mach-O in the
 # device app to arm64 in place, before bundle/IPA validation, so the
-# packaged app still byte-matches the built app tree.
+# packaged app still byte-matches the built app tree. The thinned slice
+# keeps Apple's original (non-ad-hoc) CodeDirectory, which the unsigned
+# IPA validation rejects (Codemagic #26); ad-hoc re-sign each thinned
+# file so its CodeDirectory is ad-hoc like the linker-signed binaries.
 : > "$out/thin.log"
 while IFS= read -r -d '' f; do
   archs=$(lipo -archs "$f" 2>/dev/null) || continue
@@ -95,7 +98,8 @@ while IFS= read -r -d '' f; do
   if [[ "$archs" != "arm64" ]]; then
     lipo -thin arm64 "$f" -output "$f.thin-arm64"
     mv "$f.thin-arm64" "$f"
-    echo "Thinned ${f#"$device_app"/} ($archs -> arm64)" | tee -a "$out/thin.log"
+    codesign --force --sign - --timestamp=none "$f" >>"$out/thin.log" 2>&1
+    echo "Thinned and ad-hoc re-signed ${f#"$device_app"/} ($archs -> arm64)" | tee -a "$out/thin.log"
   fi
 done < <(find "$device_app" -type f -print0)
 # Fail closed before publishing if either built product omits its extension,
