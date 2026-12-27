@@ -287,7 +287,11 @@ import AVFoundation
         guard case .text(let value) = item else { continue }
         let text = value.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 2, text.utf8.count <= 2000 else { continue }
-        next[item.id] = .init(id: item.id, text: text, bounds: item.bounds)
+        let corners = [item.bounds.topLeft, item.bounds.topRight, item.bounds.bottomLeft, item.bounds.bottomRight]
+        let rect = CGRect(x: corners.map(\.x).min() ?? 0, y: corners.map(\.y).min() ?? 0,
+                          width: (corners.map(\.x).max() ?? 0) - (corners.map(\.x).min() ?? 0),
+                          height: (corners.map(\.y).max() ?? 0) - (corners.map(\.y).min() ?? 0))
+        next[item.id] = .init(id: item.id, text: text, bounds: rect)
       }
       items = next
       // Throttle overlay updates; bounds move every frame otherwise.
