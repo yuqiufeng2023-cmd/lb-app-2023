@@ -247,7 +247,7 @@ private struct RegionCapturePollKey: Equatable {
   private func startDynamic() {
     error = ""
     guard channel != nil else {
-      error = "共享容器不可用：请检查主 App 与广播扩展的全能签 App Group 权限是否一致。"; return
+      error = "共享容器不可用：全能签重签名时 App Group 权限被去掉或改名，跨应用广播无法启动。签名时请保留扩展并开启 App Group；或改用屏幕翻译的快捷指令截屏翻译。"; return
     }
     guard foregroundActive, !sceneCaptured else {
       error = "请先停止其他系统广播或投屏，再开始区域翻译。"; return

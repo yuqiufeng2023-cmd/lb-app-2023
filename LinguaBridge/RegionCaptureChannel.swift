@@ -1418,14 +1418,33 @@ struct RegionCaptureChannel {
   let directory: URL
   // Both binaries resolve the same configured group; reject an unresolved
   // build variable or invalid identifier rather than selecting another group.
-  static func sharedContainer(configured: String?, lookup: (String) -> URL?) -> URL? {
-    let group = configured ?? defaultGroup
-    guard group.hasPrefix("group."), group.count > 6, group.utf8.count <= 255,
-      group.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 }),
-      let url = lookup(group), url.isFileURL else { return nil }
-    var isDirectory: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
-    return url
+  // Re-signing tools (e.g. 全能签) may rewrite the bundle ID and the App
+  // Group to match it, or drop the group entitlement entirely. Probe, in
+  // order: the configured group, then group.<host bundle ID> derived by
+  // stripping known extension suffixes -- host and extension derive the
+  // same candidates, so they still meet in one container. A candidate is
+  // accepted only if it exists and is actually writable (containerURL can
+  // return a path the sandbox then denies).
+  static func sharedContainer(configured: String?, bundleID: String? = Bundle.main.bundleIdentifier,
+                              lookup: (String) -> URL?) -> URL? {
+    var candidates = [configured ?? defaultGroup]
+    if var base = bundleID, !base.isEmpty {
+      for suffix in [".BroadcastOCR", ".KeyboardExtension", ".SafariExtension"] where base.hasSuffix(suffix) {
+        base = String(base.dropLast(suffix.count))
+      }
+      candidates.append("group." + base)
+    }
+    var seen = Set<String>()
+    for group in candidates where seen.insert(group).inserted {
+      guard group.hasPrefix("group."), group.count > 6, group.utf8.count <= 255,
+        group.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 }),
+        let url = lookup(group), url.isFileURL else { continue }
+      var isDirectory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
+        FileManager.default.isWritableFile(atPath: url.path) else { continue }
+      return url
+    }
+    return nil
   }
   // One stable inode shared by every cooperating host/extension writer. It
   // contains no payload and MUST NOT be unlinked during session cleanup.

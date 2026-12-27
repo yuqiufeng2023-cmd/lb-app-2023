@@ -70,7 +70,7 @@ checks = {
  # Photo is now a sheet inside the region tab (selection 1), opened via
  # the showRegionPhoto signal; manual inbox delivery still waits out the
  # root screen-translation modal (checks below).
- 'photo tab excludes root screen modal': 'RegionTranslationTabView(local: local, remote: remote, showPhoto: $showRegionPhoto)' in s and '.fullScreenCover(isPresented: $showRegionPhoto)' in s and 'Label("拍照翻译", systemImage: "camera.fill")' not in s and 'ScreenshotView(local: local, remote: remote, visible: .constant(true))' in s,
+ 'photo tab excludes root screen modal': 'RegionTranslationTabView(local: local, remote: remote, showPhoto: $showRegionPhoto,' in s and '.fullScreenCover(isPresented: $showRegionPhoto)' in s and 'Label("拍照翻译", systemImage: "camera.fill")' not in s and 'ScreenshotView(local: local, remote: remote, visible: .constant(true),' in s,
  'interpreter tab excludes root screen modal': 'selection == 2 && !showScreenTranslation' in s,
  'manual inbox not selected during root modal': 'else if !showScreenTranslation && ScreenshotInbox.hasImage' in s,
  'manual inbox recovered on dismiss': 'onDismiss: {\n        if ScreenshotInbox.hasImage { showRegionPhoto = true }' in s,
