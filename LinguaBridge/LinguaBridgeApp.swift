@@ -414,9 +414,13 @@ enum KeyboardRevocationBarrierPolicy {
       if !initial.contains(where: { $0.mode == .deepL }) { initial.append(Provider.deepLPreset) }
       if !initial.contains(where: { $0.mode == .baiduTranslate }) { initial.append(Provider.baiduPreset) }
     }
-    if !UserDefaults.standard.bool(forKey: "localLLMSeededV1") {
-      UserDefaults.standard.set(true, forKey: "localLLMSeededV1")
-      if !initial.contains(where: { $0.isLocalLLM }) { initial.append(Provider.localLLMPreset) }
+    // Local AI is a built-in engine: always present at the top of every
+    // engine list, no manual add. (The old one-time seed set its flag
+    // before the save succeeded, so a failed save lost it for good.)
+    if let i = initial.firstIndex(where: { $0.isLocalLLM }) {
+      if i != 0 { initial.insert(initial.remove(at: i), at: 0) }
+    } else if initial.count < 50 {
+      initial.insert(Provider.localLLMPreset, at: 0)
     }
     configuration = original
     let savedID = UUID(uuidString: UserDefaults.standard.string(forKey: "active") ?? "")

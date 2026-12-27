@@ -88,7 +88,7 @@ checks = {
  # Photo engine is page-local now: changing it (not the global active
  # provider) cancels an in-flight photo translation.
  'photo provider and language cancel': '.onChange(of: languagePair) { _, _ in cancel()' in p and '.onChange(of: photoEngineID) { _, _ in cancel()' in p and 'photoEngineID = provider.id.uuidString' in p and 'store.active = provider.id' not in p,
- 'photo result request check before publish': 'context.permits(current: translationContext(positioned: context.positioned), available: available)' in p and 'guard acceptsTranslation(context, id: id) else { return }\n        guard p.isAppleFoundationModels || KeyStore.matches(key, provider: p)' in p and p.index('guard p.isAppleFoundationModels || KeyStore.matches(key, provider: p)') < p.index('let t: String', p.index('let key = p.isAppleFoundationModels')),
+ 'photo result request check before publish': 'context.permits(current: translationContext(positioned: context.positioned), available: available)' in p and 'guard acceptsTranslation(context, id: id) else { return }\n        guard p.isKeyless || KeyStore.matches(key, provider: p)' in p and p.index('guard p.isKeyless || KeyStore.matches(key, provider: p)') < p.index('let t: String', p.index('let key = p.isKeyless')),
  'positioned input checked': 'source == lines.map(\\.text).joined(separator: "\\n") else' in p,
  'positioned output checked': 'guard source == captured.map(\\.text).joined(separator: "\\n") else { return }' in p,
  'interpreter captions accumulate': 'captionBuffer.appendFinal' in a and 'ScrollViewReader' in a and 'proxy.scrollTo' in a,

@@ -411,7 +411,11 @@ private struct OfflineTranslationJob {
     // the language-pack download.
     if #available(iOS 26.0, *) {
       let session = TranslationSession(installedSource: next.source, target: next.target)
-      if await session.isReady {
+      // isReady had no deadline and ignored cancellation: on first use
+      // (cold language-pack service) it could hang the caller forever,
+      // which is the first-photo/first-screen freeze. Bound it; a slow
+      // readiness check falls through to the translationTask host.
+      if try await Self.directReady(session) {
         return try await AppleTranslationCallGate.shared.translate(
           id: next.id, deadline: expires, isCurrent: { true }
         ) { try await session.translate(text).targetText }
@@ -431,6 +435,33 @@ private struct OfflineTranslationJob {
     }, onCancel: { Task { @MainActor [weak self] in self?.finish(next.id, .failure(CancellationError())) } })
     try Task.checkCancellation()
     return value
+  }
+  @available(iOS 26.0, *)
+  private static func directReady(_ session: TranslationSession) async throws -> Bool {
+    let reply = NativeDeadlineReply<Bool>()
+    Task { reply.finish(.success(await session.isReady)) }
+    do {
+      return try await reply.wait(
+        until: ContinuousClock().now.advanced(by: .seconds(8)),
+        message: "Apple 离线翻译准备超时")
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      return false
+    }
+  }
+  // Pre-warm the cold language-pack service while the user is still
+  // framing the shot, so the first real request is not the cold one.
+  private static var warmedPairs = Set<String>()
+  static func warmUp(from: String, to: String) {
+    guard from != to else { return }
+    let pair = from + ">" + to
+    guard warmedPairs.insert(pair).inserted else { return }
+    if #available(iOS 26.0, *) {
+      let job = OfflineTranslationJob(text: "", sourceID: from, targetID: to, install: false)
+      let session = TranslationSession(installedSource: job.source, target: job.target)
+      Task { _ = try? await directReady(session) }
+    }
   }
   fileprivate func finish(_ id: UUID, _ result: Result<String, Error>) {
     guard let active = request, active.id == id, let reply = continuation else { return }

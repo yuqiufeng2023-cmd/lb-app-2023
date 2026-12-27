@@ -16,8 +16,9 @@ import Foundation
     let store = LocalJSONStorage(directory: root, defaults: defaults)
     let journal = ConfigurationCredentialIntent.storageKey
     let old = ConfigurationSnapshot.starter
-    var next = old; next.providers[0].name += " revised"
-    let provider = next.providers[0]
+    let cloudIndex = old.providers.firstIndex { !$0.isKeyless }!
+    var next = old; next.providers[cloudIndex].name += " revised"
+    let provider = next.providers[cloudIndex]
     let edit = ConfigurationCredentialEdit(provider: provider, value: "test-key-fix3-12345")
     let clear = ConfigurationCredentialEdit(provider: provider, value: "")
     var marker: UUID? = nil
@@ -85,7 +86,7 @@ import Foundation
     try reset(); let corrupt = Data("not JSON".utf8); try corrupt.write(to: store.url(journal))
     reject("corrupt journal") { _ = try ConfigurationCredentialTransaction.recover(in: store, applied: applied) }
     check(try Data(contentsOf: store.url(journal)) == corrupt, "corrupt preserved"); check(try current() == old, "old preserved")
-    try reset(); let same = ConfigurationCredentialEdit(provider: old.providers[0], value: edit.value)
+    try reset(); let same = ConfigurationCredentialEdit(provider: old.providers[cloudIndex], value: edit.value)
     check(try ConfigurationCredentialTransaction.commit(previous: old, next: old, edit: same, in: store, mutate: mutate, applied: applied), "key only edit")
     check(try current() == old, "same snapshot")
     try reset(); check(try ConfigurationCredentialTransaction.commit(previous: old, next: next, edit: edit, in: store, mutate: { e, id in try mutate(e, id); throw Failure.expected }, applied: applied), "reported failure after actual key update")

@@ -25,9 +25,9 @@ python3 - <<'PY'
 import plistlib, re
 from pathlib import Path
 project=Path('LinguaBridge.xcodeproj/project.pbxproj').read_text()
-assert project.count('com.apple.ApplicationGroups.iOS = { enabled = 1; };') == 3
-assert re.findall(r'REGION_CAPTURE_GROUP = ([^;]+);',project) == ['group.com.linguabridge.ai.interpreter']*6
-for path in ('LinguaBridge/RegionCapture.entitlements','BroadcastOCR/RegionCapture.entitlements'):
+assert project.count('com.apple.ApplicationGroups.iOS = { enabled = 1; };') == 4
+assert re.findall(r'REGION_CAPTURE_GROUP = ([^;]+);',project) == ['group.com.linguabridge.ai.interpreter']*8
+for path in ('LinguaBridge/RegionCapture.entitlements','BroadcastOCR/RegionCapture.entitlements','SafariExtension/SafariExtension.entitlements'):
     assert plistlib.loads(Path(path).read_bytes())['com.apple.security.application-groups']==['$(REGION_CAPTURE_GROUP)']
 for path in ('LinguaBridge/Info.plist','LinguaBridge/Info-SCK-Experimental.plist','BroadcastOCR/Info.plist'):
     assert plistlib.loads(Path(path).read_bytes())['RegionCaptureGroup']=='$(REGION_CAPTURE_GROUP)'

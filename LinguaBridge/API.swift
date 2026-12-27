@@ -347,6 +347,7 @@ struct Provider: Codable, Identifiable, Equatable, Sendable {
     return ids.map { migratedModelID($0) }.filter { seen.insert($0).inserted }
   }
   static let presets: [Provider] = [
+    localLLMPreset,
     .init(name: "OpenAI", base: "https://api.openai.com/v1", model: "", mode: .responses),
     .init(
       name: "Gemini（免费额度·需Key）", base: "https://generativelanguage.googleapis.com/v1beta", model: "",
@@ -2666,16 +2667,23 @@ struct TranslationAPI {
     }
     if positioned, authorizePart != nil { try await checkPermission() }
     if provider.isLocalLLM {
-      try await checkPermission()
-      let parts = try Self.chunks(text, maximumBytes: 2_000)
-      var out = [String]()
-      for part in parts {
-        try Task.checkCancellation()
-        let core = part.trimmingCharacters(in: .whitespacesAndNewlines)
-        out.append(core.isEmpty ? part : try await LocalLLMManager.shared.translate(core, from: from, to: to))
-      }
-      try await checkPermission()
-      return out.joined(separator: "\n")
+      // LocalLLMManager lives in LocalLLM.swift (MLX). Targets/builds
+      // without MLX (portable regression, keyboard) must still compile
+      // API.swift; local inference there fails closed instead.
+      #if canImport(MLXLLM)
+        try await checkPermission()
+        let parts = try Self.chunks(text, maximumBytes: 2_000)
+        var out = [String]()
+        for part in parts {
+          try Task.checkCancellation()
+          let core = part.trimmingCharacters(in: .whitespacesAndNewlines)
+          out.append(core.isEmpty ? part : try await LocalLLMManager.shared.translate(core, from: from, to: to))
+        }
+        try await checkPermission()
+        return out.joined(separator: "\n")
+      #else
+        throw AppError(message: "本地AI模型在此构建中不可用，请改用其他翻译引擎")
+      #endif
     }
     if provider.isAppleFoundationModels {
       return try await appleFoundationModelsTranslate(text, from: from, to: to, custom: custom,

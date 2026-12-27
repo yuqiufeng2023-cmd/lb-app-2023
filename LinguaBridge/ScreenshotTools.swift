@@ -45,6 +45,8 @@ extension ImageOCR {
 // Recognition applies to text, not raw microphone audio. Locked auto direction
 // returns nil for ambiguous text; the separate typed-input helper uses a fallback.
 enum TextDirection {
+  fileprivate static let warmLock = NSLock()
+  fileprivate static var warmed = false
   // Language identification operates on confirmed text, not ASR confidence.
   // Unknown/mixed/short ambiguous text is kept for review rather than guessed.
   static func automaticDirection(_ text: String, first: String, second: String) -> Bool? {
@@ -54,7 +56,10 @@ enum TextDirection {
     let hypotheses = recognizer.languageHypotheses(withMaximum: 8).map { ($0.key.rawValue, $0.value) }
     return LockedDirectionPolicy.direction(sample, first: first, second: second, hypotheses: hypotheses)
   }
-  static func up(_ text: String, local: Language, remote: Language, fallback: Bool) -> Bool {
+  static func up(_ fullText: String, local: Language, remote: Language, fallback: Bool) -> Bool {
+    // Cap the sample: direction needs a prefix, and running the language
+    // recognizer over a whole document on the main actor stalls first use.
+    let text = String(fullText.prefix(2000))
     // Script first: substantial CJK means the Chinese side regardless of
     // recognizer confidence diluted by brand names/numbers; no CJK with
     // Latin letters means the remote (Italian) side.
@@ -77,6 +82,20 @@ enum TextDirection {
     let confidence = recognizer.languageHypotheses(withMaximum: 3)[detected] ?? 0
     guard confidence >= 0.45 else { return fallback }
     return lang == a
+  }
+}
+
+extension TextDirection {
+  // Load the language-ID model off the main actor before first OCR text
+  // reaches detect(), which runs synchronously on the main actor.
+  static func warmUp() {
+    warmLock.lock(); let first = !warmed; warmed = true; warmLock.unlock()
+    guard first else { return }
+    DispatchQueue.global(qos: .utility).async {
+      let recognizer = NLLanguageRecognizer()
+      recognizer.processString("Buongiorno, questo è un testo di prova per il riconoscimento della lingua. 你好，这是一段用于语言识别预热的中文文本。")
+      _ = recognizer.dominantLanguage
+    }
   }
 }
 
@@ -684,7 +703,7 @@ enum PhotoLanguagePolicy {
         .sheet(isPresented: $shareOverlay) {
           if let image { OverlayShareView(image: image, lines: lines, translations: translations) }
         }
-        .onAppear { if visible { receive(); openCameraOnEntry() } }
+        .onAppear { if visible { ImageOCR.warmUp(); TextDirection.warmUp(); AppleFeatureTranslator.warmUp(from: remote.id, to: local.id); AppleFeatureTranslator.warmUp(from: local.id, to: remote.id); receive(); openCameraOnEntry() } }
         .onChange(of: visible) { _, value in
           if value { receive(); openCameraOnEntry() }
           else { cameraOpenedThisEntry = false; cancel() }
@@ -1005,35 +1024,43 @@ enum PhotoLanguagePolicy {
 @MainActor final class PhotoCameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
   let session = AVCaptureSession()
   private let output = AVCapturePhotoOutput()
-  private var configured = false
   // Serialize start/stop: an async stop racing a later start left the
   // session stopped with a black preview (album -> shutter).
   private let sessionQueue = DispatchQueue(label: "photo-camera-session")
   var onCapture: ((UIImage) -> Void)?
   func start() {
     guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
-    if !configured {
-      session.beginConfiguration()
-      session.sessionPreset = .photo
-      if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-         let input = try? AVCaptureDeviceInput(device: device),
-         session.canAddInput(input) {
-        session.addInput(input)
+    // Configure on the session queue, never the main actor: device-input
+    // creation and commitConfiguration block, worst on first use, and
+    // froze the UI when the photo page first opened the camera.
+    let session = session, output = output
+    sessionQueue.async {
+      if session.inputs.isEmpty {
+        session.beginConfiguration()
+        session.sessionPreset = .photo
+        if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+           let input = try? AVCaptureDeviceInput(device: device),
+           session.canAddInput(input) {
+          session.addInput(input)
+        }
+        if session.canAddOutput(output) { session.addOutput(output) }
+        session.commitConfiguration()
       }
-      if session.canAddOutput(output) { session.addOutput(output) }
-      session.commitConfiguration()
-      configured = true
+      if !session.isRunning { session.startRunning() }
     }
-    let session = session
-    sessionQueue.async { if !session.isRunning { session.startRunning() } }
   }
   func stop() {
     let session = session
     sessionQueue.async { if session.isRunning { session.stopRunning() } }
   }
   func capture() {
-    guard session.isRunning else { return }
-    output.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+    // Serialize behind start() on the same queue so an early shutter tap
+    // waits for the session instead of being silently dropped.
+    let session = session, output = output, delegate = self
+    sessionQueue.async {
+      guard session.isRunning else { return }
+      output.capturePhoto(with: AVCapturePhotoSettings(), delegate: delegate)
+    }
   }
   nonisolated func photoOutput(_ output: AVCapturePhotoOutput,
                                didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
@@ -1140,6 +1167,7 @@ enum PhotoLanguagePolicy {
       }
     }
     .onAppear {
+      ImageOCR.warmUp(); TextDirection.warmUp()
       camera.onCapture = onCapture
       status = AVCaptureDevice.authorizationStatus(for: .video)
       if status == .authorized { camera.start() }

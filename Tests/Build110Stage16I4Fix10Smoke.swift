@@ -30,8 +30,9 @@ import Foundation
     let p = ConfigurationCredentialIntent.storageKey, m = ConfigurationCredentialIntent.mirrorKey
     let limit = ConfigurationCredentialIntent.maximumBytes
     let old = ConfigurationSnapshot.starter
-    var next = old; next.providers[0].name += " updated"
-    let provider = next.providers[0]
+    let cloudIndex = old.providers.firstIndex { !$0.isKeyless }!
+    var next = old; next.providers[cloudIndex].name += " updated"
+    let provider = next.providers[cloudIndex]
     let edit = ConfigurationCredentialEdit(provider: provider, value: "fixture-key-fix10-not-real")
     let bad = Data("invalid journal".utf8)
     var marker: UUID? = nil

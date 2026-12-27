@@ -72,7 +72,7 @@ import Foundation
     r = resolve("es-ES", "de-DE", up: true, auto: false)
     precondition(r.fromID == "es-ES" && r.toID == "de-DE" && !r.auto, "explicit pair")
     r = resolve("auto", "it-IT", up: false, auto: false)
-    precondition(r.fromID == "it-IT" && r.toID == "it-IT" && r.auto, "auto source may equal explicit target (UI disables translation)")
+    precondition(r.fromID == "it-IT" && r.toID == "zh-CN" && r.auto, "auto source flips stale in-pair target opposite detected source")
     r = resolve("auto", "", up: true, auto: false)
     precondition(r.fromID == "zh-CN" && r.toID == "it-IT" && r.auto, "auto source flips pair target")
     r = resolve("xx-YY", "zz-ZZ", up: false, auto: true)

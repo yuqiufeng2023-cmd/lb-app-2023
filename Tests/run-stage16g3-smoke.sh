@@ -16,7 +16,7 @@ checks=[
 'job.hasStarted ? job.usesApple : engineSelection.wrappedValue == FeatureTranslationEngine.appleID' in b,
 'resolvedEngine?.isOnDevice == true' in l,
 all('仅设备端语音识别' in s for s in (b,l)),
-all('MediaFileSpeech.checkAvailability(' in s for s in (b,l)),
+all('MediaFileSpeech.preflight(' in s for s in (b,l)),
 'onDevice: plan.onDevice' in b and 'onDevice: plan.localSpeech' in l,
 'if onDevice && !recognizer.supportsOnDeviceRecognition' in b and 'request.requiresOnDeviceRecognition = onDevice' in b,
 all('requireInstalled(' in s for s in (b,l)),

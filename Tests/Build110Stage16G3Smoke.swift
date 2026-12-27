@@ -10,16 +10,23 @@ import Foundation
     for saved in [false, true] {
       check(apple.requiresOnDeviceSpeech(preference: saved), "Apple must force on-device even with old false preference")
       for p in providers {
+        // On-device engines (Apple AI, local LLM) force on-device speech
+        // like Apple offline; true cloud engines preserve the preference.
+        let expected = (p.isAppleFoundationModels || p.isLocalLLM) ? true : saved
         let cloud = try FeatureTranslationEngine.resolve(p.id.uuidString, providers: [p], current: p)
-        check(cloud.requiresOnDeviceSpeech(preference: saved) == saved, "cloud preserves explicit saved preference")
+        check(cloud.requiresOnDeviceSpeech(preference: saved) == expected, "cloud preserves explicit saved preference")
         let global = try FeatureTranslationEngine.resolve(FeatureTranslationEngine.currentID, providers: [p], current: p)
-        check(global.requiresOnDeviceSpeech(preference: saved) == saved, "current cloud preserves preference")
+        check(global.requiresOnDeviceSpeech(preference: saved) == expected, "current cloud preserves preference")
         func scope(_ engine: FeatureTranslationEngine, _ setting: Bool) -> LiveMediaCacheScope {
           LiveMediaCacheScope(sourceID: "it-IT", targetID: "zh-CN", engine: engine,
             credentialDigest: Data(), localSpeech: engine.requiresOnDeviceSpeech(preference: setting), custom: "", preferences: .init())
         }
         check(scope(apple, false) == scope(apple, true), "Apple cache uses actual recognition mode")
-        check(scope(cloud, false) != scope(cloud, true), "cloud cache separates recognition modes")
+        if p.isAppleFoundationModels || p.isLocalLLM {
+          check(scope(cloud, false) == scope(cloud, true), "on-device cache uses actual recognition mode")
+        } else {
+          check(scope(cloud, false) != scope(cloud, true), "cloud cache separates recognition modes")
+        }
         check(scope(cloud, saved) != scope(apple, saved), "cloud cached transcript cannot become offline transcript")
       }
     }

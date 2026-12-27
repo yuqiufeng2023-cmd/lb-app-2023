@@ -28,7 +28,7 @@ import FoundationNetworking
     try store.synchronizeFiles(["history"]); count += 1
     do { try store.synchronizeFiles(["missing"]); fatalError("missing barrier passed") } catch { count += 1 }
     check(try HistoryTools.load(in: store) == current, "failed barrier preserves data")
-    let p = Provider.presets[0]
+    let p = Provider.presets.first { !$0.isKeyless }!
     let prefs = BackupPreferences(theme: "经典蓝", fontSize: 23, speechRate: 0.5, speechPitch: 1, autoTextDirection: true, flipRemote: true)
     var backup = ConfigurationBackup(providers: [p], favorites: [:], phrases: [], preferences: prefs)
     let plain = try backup.encoded()

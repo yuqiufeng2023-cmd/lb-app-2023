@@ -1933,7 +1933,8 @@ enum MediaJobManifestValidator {
   static let knownScenes: Set<String> = ["general", "conversation", "business", "medical",
                                          "travel", "legal", "publicServices", "banking"]
   static let knownProviderModes: Set<String> = ["responses", "chat", "localChat",
-                                                "gemini", "claude", "googleTranslate", "appleFoundationModels"]
+                                                "gemini", "claude", "googleTranslate", "appleFoundationModels",
+                                                "myMemory", "microsoftTranslate", "deepL", "baiduTranslate", "localLLM"]
   static let knownStates: Set<String> = ["running", "interrupted", "completed", "cancelled", "failed"]
   static func isSafeComponent(_ name: String) -> Bool {
     !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\")

@@ -772,6 +772,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
   var exists: Bool { store.providers.contains { $0.id == provider.id } }
   // On-device engine: no endpoint, no API key; save must not demand either.
   var isApple: Bool { provider.isAppleFoundationModels }
+  var isLocal: Bool { provider.isLocalLLM }
   var isMyMemory: Bool { provider.isMyMemory }
   var body: some View {
     NavigationStack {
@@ -1058,7 +1059,20 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
     let name = provider.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
     let wasExisting = exists
-    if isApple {
+    if isLocal {
+      guard secret.isEmpty else {
+        error = "本地AI无需 API Key，请清空密钥后再保存"
+        return
+      }
+      guard !store.providers.contains(where: {
+        $0.id != provider.id && $0.isLocalLLM
+      }) else {
+        error = "已添加本地AI模型，请勿重复添加"
+        return
+      }
+      provider.base = ""
+      if !wasExisting { provider.id = Provider.localLLMID }
+    } else if isApple {
       // On-device engine: no endpoint and no key are required, and a key
       // must never be stored for it. Normalize to the frozen preset
       // identity and refuse a second copy.
@@ -1143,7 +1157,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
     }
     let entered = key.trimmingCharacters(in: .whitespacesAndNewlines)
     // Apple AI never carries a key, even if one is somehow still stored.
-    guard let effective = (isApple || isMyMemory) ? Optional("") : (entered.isEmpty && !clearRequested && exists && scope == initialScope
+    guard let effective = (isApple || isMyMemory || isLocal) ? Optional("") : (entered.isEmpty && !clearRequested && exists && scope == initialScope
       ? KeyStore.availableKey(provider) : Optional(entered)) else {
       error = "无法安全读取已保存的密钥，请解锁设备并检查配置恢复状态后重试。"; return
     }

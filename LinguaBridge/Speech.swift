@@ -821,6 +821,8 @@ private final class SpeechResourceSafety {
 }
 
 enum ImageOCR {
+  fileprivate static let warmLock = NSLock()
+  fileprivate static var warmed = false
   // Normal work is serial. A stalled lane can be quarantined once, with a
   // separate fixed recovery lane and a hard total of two retained native jobs.
   private static let imageWorkers = (0..<OCRWorkAdmission.capacity).map {
@@ -979,6 +981,33 @@ enum SpeechVoices {
 }
 
 extension ImageOCR {
+  // First Vision text recognition loads its models and can take many
+  // seconds; run one tiny recognition on a utility queue while the user
+  // frames the shot / picks from the album, outside the admission lanes
+  // so it can never block or starve a real OCR job.
+  static func warmUp() {
+    warmLock.lock(); let first = !warmed; warmed = true; warmLock.unlock()
+    guard first else { return }
+    DispatchQueue.global(qos: .utility).async {
+      let width = 320, height = 120
+      guard let context = CGContext(data: nil, width: width, height: height,
+        bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+      context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+      context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+      context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+      for row in 0..<4 {
+        context.fill(CGRect(x: 16, y: 16 + row * 26, width: 220 - row * 30, height: 10))
+      }
+      guard let image = context.makeImage() else { return }
+      let request = VNRecognizeTextRequest()
+      request.recognitionLevel = .accurate
+      request.recognitionLanguages = ["zh-Hans", "it-IT", "en-US"]
+      request.usesLanguageCorrection = true
+      try? VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
+    }
+  }
   // ImageIO decodes a bounded thumbnail directly instead of rasterizing the entire photo first.
   @MainActor static func downsample(_ data: Data) async -> UIImage? {
     guard !Task.isCancelled else { return nil }

@@ -27,6 +27,7 @@ enum ApplePackProbe {
   func translate(_ text: String) async throws -> Response { Response(targetText: "直连译文") }
 }
 SWIFT
+sed -n '/^final class NativeDeadlineReply</,/^}/p' LinguaBridge/API.swift >> "$work/Bridge.swift"
 sed -n '/^private struct OfflineTranslationJob {/,/^}/p' LinguaBridge/OfflineTranslation.swift >> "$work/Bridge.swift"
 sed -n '/^@MainActor final class ApplePackProbeGate</,/^private enum ApplePackState:/p' LinguaBridge/OfflineTranslation.swift | sed '$d' >> "$work/Bridge.swift"
 sed -n '/^@MainActor final class AppleTranslationCallGate {/,/^}/p' LinguaBridge/OfflineTranslation.swift >> "$work/Bridge.swift"

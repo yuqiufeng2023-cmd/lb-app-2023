@@ -30,8 +30,8 @@ for name in ["LinguaBridge","BroadcastOCR"]:
     for filename in ["Info.plist", "RegionCapture.entitlements", "PrivacyInfo.xcprivacy"]:
         assert isinstance(plistlib.loads((p(name)/filename).read_bytes()), dict)
     info = plistlib.loads((p(name)/"Info.plist").read_bytes())
-    assert info["CFBundleVersion"] == "112" and info["CFBundleShortVersionString"] == "0.9.13"
-print(f"PASS project source names, {len(ids)} unique object IDs, iOS 18.0 target, both v0.9.13 (110)")
+    assert info["CFBundleVersion"] == "113" and info["CFBundleShortVersionString"] == "0.9.14"
+print(f"PASS project source names, {len(ids)} unique object IDs, iOS 18.0 target, both v0.9.14 (110)")
 PY
 swift test --disable-sandbox --scratch-path "$work/swiftpm" -j 2
 if [[ ${1:-} == full ]]; then
