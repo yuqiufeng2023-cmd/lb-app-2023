@@ -51,7 +51,9 @@ fi
 printf 'mode=%s\n' "$mode" | tee "$out/build-mode.txt"
 # Resolve only the reviewed dependency graph; never silently update a pin.
 python3 Scripts/check-build-dependencies.py 2>&1 | tee "$out/dependency-preflight.log"
-package_flags=(-clonedSourcePackagesDirPath "$out/source-packages" -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile)
+# -skipMacroValidation: MLX (MLXHuggingFaceMacros) ships a Swift macro that
+# Xcode otherwise refuses in non-interactive CI ("must be enabled" trust prompt).
+package_flags=(-clonedSourcePackagesDirPath "$out/source-packages" -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -skipMacroValidation)
 xcodebuild -resolvePackageDependencies -project LinguaBridge.xcodeproj -scheme LinguaBridge "${package_flags[@]}" 2>&1 | tee "$out/package-resolution.log"
 python3 Scripts/check-build-dependencies.py --check-checkout "$out/source-packages" 2>&1 | tee -a "$out/dependency-preflight.log"
 sim=0

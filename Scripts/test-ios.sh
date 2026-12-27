@@ -41,7 +41,8 @@ PY
 )
 printf '%s\n' "$udid" | tee "$out/destination.txt"
 python3 Scripts/check-build-dependencies.py 2>&1 | tee "$out/dependency-preflight.log"
-flags=(-clonedSourcePackagesDirPath "$out/source-packages" -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile)
+# -skipMacroValidation: MLXHuggingFaceMacros trust prompt, as in build-ios.sh.
+flags=(-clonedSourcePackagesDirPath "$out/source-packages" -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -skipMacroValidation)
 xcodebuild -resolvePackageDependencies -project LinguaBridge.xcodeproj -scheme LinguaBridge "${flags[@]}" 2>&1 | tee "$out/package-resolution.log"
 python3 Scripts/check-build-dependencies.py --check-checkout "$out/source-packages" 2>&1 | tee -a "$out/dependency-preflight.log"
 xcodebuild -project LinguaBridge.xcodeproj -scheme LinguaBridge "${flags[@]}" -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$out/derived-tests" -resultBundlePath "$out/native-tests.xcresult" -parallel-testing-enabled NO -only-testing:LinguaBridgeNativeTests ARCHS="$sim_arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_LOCAL_EXECUTION_IDENTITY="Ad Hoc" test 2>&1 | tee "$out/native-tests.log"
