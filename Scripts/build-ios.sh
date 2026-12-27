@@ -83,6 +83,21 @@ else
   rm -f "$device_app/LinguaBridgeScreenshotTranslate.shortcut"
   echo 'WARNING: preset shortcut signing failed; app will show manual steps.' | tee -a "$out/shortcut-sign.log" >&2
 fi
+# Xcode embeds some Swift runtime compatibility libraries (e.g.
+# libswiftCompatibilitySpan.dylib) as fat binaries; the unsigned IPA must
+# carry thin arm64 only (Codemagic #25). Thin every fat Mach-O in the
+# device app to arm64 in place, before bundle/IPA validation, so the
+# packaged app still byte-matches the built app tree.
+: > "$out/thin.log"
+while IFS= read -r -d '' f; do
+  archs=$(lipo -archs "$f" 2>/dev/null) || continue
+  case " $archs " in *" arm64 "*) ;; *) continue ;; esac
+  if [[ "$archs" != "arm64" ]]; then
+    lipo -thin arm64 "$f" -output "$f.thin-arm64"
+    mv "$f.thin-arm64" "$f"
+    echo "Thinned ${f#"$device_app"/} ($archs -> arm64)" | tee -a "$out/thin.log"
+  fi
+done < <(find "$device_app" -type f -print0)
 # Fail closed before publishing if either built product omits its extension,
 # privacy manifest, executable or resolved App Group metadata.
 sim_bundle=0
