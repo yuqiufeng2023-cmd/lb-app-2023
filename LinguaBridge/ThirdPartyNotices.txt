@@ -206,3 +206,13 @@ The small_216MB Core ML model is downloaded on user request from
 argmaxinc/whisperkit-coreml and runs locally; no audio is sent to Argmax.
 Copyright (c) Argmax, Inc. Licensed under the MIT License; the full
 license text ships with the package (LICENSE) and in its repository.
+
+MLX Swift LM (MIT): https://github.com/ml-explore/mlx-swift-lm.git
+Pinned 3.33.0; MLXLLM/MLXLMCommon/MLXHuggingFace linked into main app only.
+swift-huggingface (Apache-2.0) pinned 1.0.2; swift-transformers
+(Apache-2.0) pinned 1.4.0. Full license texts ship with each package.
+Local translation models download on user request from mlx-community on
+Hugging Face and run locally; no text is sent to the model providers.
+Qwen2.5 models: Apache-2.0. Gemma models: Gemma Terms of Use
+(https://ai.google.dev/gemma/terms); downloading a Gemma model accepts
+those terms, including its prohibited-use policy.

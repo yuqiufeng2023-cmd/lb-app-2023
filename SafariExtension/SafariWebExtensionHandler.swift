@@ -61,7 +61,10 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     var ready = false
     var status = shared?.string(forKey: "safariEngineStatus") ?? ""
     if let provider {
-      if provider.mode == .myMemory {
+      if provider.mode == .localLLM {
+        ready = true
+        status = "ready"
+      } else if provider.mode == .myMemory {
         ready = true
         status = "ready"
       } else if case .key = KeyboardKeyReader.selection(for: provider) {
@@ -169,11 +172,21 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     var translations: [String] = []
     do {
       for text in texts {
-        translations.append(
-          try await client.translate(
-            config: config, text: text, from: from, to: to, safari: true))
+        if config.mode == .localLLM {
+          // On-device MLX inference in the native handler; no key exists
+          // and nothing reaches JS. Model files live in the App Group
+          // container shared with the main app.
+          translations.append(try await LocalLLMManager.shared.translate(
+            text, from: from.english, to: to.english))
+        } else {
+          translations.append(
+            try await client.translate(
+              config: config, text: text, from: from, to: to, safari: true))
+        }
       }
       return ["ok": true, "translations": translations]
+    } catch let error as LocalLLMError {
+      return ["ok": false, "error": error.message]
     } catch let error as KeyboardClientError {
       return ["ok": false, "error": error.chineseMessage]
     } catch {

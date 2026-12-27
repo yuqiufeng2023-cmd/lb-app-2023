@@ -233,7 +233,7 @@ import AVFoundation
     if localFirst || provider.appleAIUnavailable {
       key = ""
     } else {
-      do { key = provider.isAppleFoundationModels ? "" : try KeyStore.requireAvailableKey(provider) }
+      do { key = provider.isKeyless ? "" : try KeyStore.requireAvailableKey(provider) }
       catch { message = error.localizedDescription; return }
       guard provider.isKeyless || TranslationAPI.canAuthenticate(provider, key: key) else { message = "请先配置翻译引擎和密钥。"; return }
     }

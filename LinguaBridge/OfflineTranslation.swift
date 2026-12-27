@@ -285,8 +285,29 @@ private struct OfflineTranslationJob {
     guard running.count < 2, running.insert(id).inserted else {
       throw AppError(message: "Apple 离线翻译仍在等待系统响应，请稍后重试。")
     }
-    defer { running.remove(id) }
-    let response = try await operation()
+    // Race the caller against the deadline: checking the deadline only
+    // after operation() returns left first-use system calls (language
+    // pack preparation / direct session) hanging the UI indefinitely.
+    // The slot stays held until the native call actually exits.
+    let response: Value = try await withCheckedThrowingContinuation { reply in
+      var resumed = false
+      func resume(_ result: Result<Value, Error>) {
+        guard !resumed else { return }
+        resumed = true
+        reply.resume(with: result)
+      }
+      Task { @MainActor in
+        do { resume(.success(try await operation())) }
+        catch { resume(.failure(error)) }
+        running.remove(id)
+      }
+      if let deadline {
+        Task { @MainActor in
+          try? await ContinuousClock().sleep(until: deadline)
+          resume(.failure(AppError(message: "Apple 离线翻译超时，请检查语言包后重试。")))
+        }
+      }
+    }
     try validate(deadline, isCurrent: isCurrent)
     return response
   }
@@ -366,7 +387,7 @@ private struct OfflineTranslationJob {
   private var continuation: CheckedContinuation<String, Error>?
   private var watchdog: Task<Void, Never>?
   private let requestTimeout: Duration
-  init(requestTimeout: Duration = .seconds(90)) { self.requestTimeout = requestTimeout }
+  init(requestTimeout: Duration = .seconds(45)) { self.requestTimeout = requestTimeout }
 
   func requireInstalled(from: String, to: String) async throws {
     guard from != to, from != "auto" else { throw AppError(message: "请指定不同的原文和目标语言") }

@@ -122,11 +122,13 @@ enum MediaFileTypes {
       Text("请选择").tag(Self.unselectedID)
       Text("Apple 离线翻译").tag(FeatureTranslationEngine.appleID)
       Text("苹果AI（免费·端侧）").tag(FeatureTranslationEngine.appleFoundationModelsID)
-      ForEach(providers.filter { !$0.isAppleFoundationModels }) {
+      Text("本地AI模型（免费·端侧）").tag(FeatureTranslationEngine.localLLMID)
+      ForEach(providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) {
         Text("\($0.name) · \($0.model)").tag($0.id.uuidString)
       }
       if !Self.isUnselected(selection), selection != FeatureTranslationEngine.appleID,
          selection != FeatureTranslationEngine.appleFoundationModelsID,
+         selection != FeatureTranslationEngine.localLLMID,
          !providers.contains(where: { $0.id.uuidString == selection }) {
         Text("已选引擎不可用，请重新选择").tag(selection)
       }
@@ -179,7 +181,7 @@ enum MediaSubtitleFormatSetting {
             ForEach(MediaSubtitleLanguage.allCases) { Text($0.label).tag($0) }
           }
         }
-        Section("识别") {
+        Section("本地AI模型 · 识别（Whisper）") {
             WhisperEngineSettingsSection()
             if let recognitionMode {
               Picker("识别精度", selection: recognitionMode) {
@@ -189,6 +191,9 @@ enum MediaSubtitleFormatSetting {
             if let onDevice {
               Toggle("仅设备端语音识别", isOn: onDevice)
             }
+        }
+        Section("本地AI模型 · 翻译") {
+          LocalLLMSettingsSection()
         }
         Section("字幕显示") {
           Picker("字幕位置", selection: $captionPlacement) {

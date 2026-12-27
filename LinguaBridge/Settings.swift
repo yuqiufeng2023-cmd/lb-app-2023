@@ -426,6 +426,11 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
       Text(AppleFoundationModelsEngine.availability.message)
         .font(.caption)
         .foregroundStyle(AppleFoundationModelsEngine.availability.isAvailable ? .green : .orange)
+      if !store.providers.contains(where: { $0.isLocalLLM }) {
+        Button { draft = ProviderDraft(provider: Provider.localLLMPreset, original: nil) } label: {
+          Label("添加本地AI模型（免费·端侧）", systemImage: "cpu")
+        }
+      }
       if !store.providers.contains(where: { $0.mode == .microsoftTranslate }) {
         Button { draft = ProviderDraft(provider: Provider.microsoftPreset, original: nil) } label: {
           Label("添加微软翻译（免费额度·需Key）", systemImage: "plus.circle")
@@ -471,6 +476,10 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
     }
   }
   private var preferenceSection: some View {
+    Section("本地AI模型") {
+      LocalLLMSettingsSection()
+      WhisperEngineSettingsSection()
+    }
     Section("翻译偏好") {
       Toggle("自动判断文字翻译方向", isOn: $autoTextDirection)
       Text("只用于文字和 OCR；语音识别仍使用所选麦克风语言。").font(.caption).foregroundColor(.secondary)

@@ -2861,7 +2861,7 @@ private final class LiveViewLifetime: ObservableObject {
       do {
         // Apple AI model not ready: automatically downgrade to Apple
         // offline; never touch the Keychain for Apple AI.
-        let key = p.isAppleFoundationModels ? "" : try KeyStore.requireAvailableKey(p)
+        let key = p.isKeyless ? "" : try KeyStore.requireAvailableKey(p)
         let result: String
         if p.appleAIUnavailable {
           result = try await appleTranslator.translate(text, from: sourceLanguage.id, to: targetLanguage.id)
@@ -3250,9 +3250,14 @@ private final class LiveViewLifetime: ObservableObject {
         } label: {
           Label("苹果AI（免费）", systemImage: store.activeIsAppleFoundationModels ? "checkmark.circle.fill" : "sparkles")
         }
+        Button {
+          if let id = store.activateLocalLLM() { pageEngineID = id.uuidString }
+        } label: {
+          Label("本地AI模型（免费·端侧）", systemImage: store.activeIsLocalLLM ? "checkmark.circle.fill" : "cpu")
+        }
         // The Apple AI provider is the pinned entry above; excluding it
         // here prevents a duplicate menu row.
-        ForEach(store.providers.filter { !$0.isAppleFoundationModels }) { provider in
+        ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { provider in
           Section(provider.name) {
             Button { selectPageProvider(provider) } label: {
               Label(provider.model.isEmpty ? "未配置模型" : provider.model,

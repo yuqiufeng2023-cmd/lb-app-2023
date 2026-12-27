@@ -11,7 +11,7 @@ import Foundation
 // keyboard supports; anything else degrades to a Chinese prompt in the UI.
 
 enum KeyboardProviderMode: String, Codable, Sendable {
-  case responses, chat, localChat, gemini, claude, googleTranslate, myMemory, microsoftTranslate, deepL, baiduTranslate
+  case responses, chat, localChat, gemini, claude, googleTranslate, myMemory, microsoftTranslate, deepL, baiduTranslate, localLLM
 }
 
 struct KeyboardProviderConfig: Codable, Equatable, Sendable {
@@ -630,6 +630,7 @@ enum KeyboardCore {
     case .microsoftTranslate: route = "translate"
     case .deepL: route = "v2/translate"
     case .baiduTranslate: route = "api/trans/vip/translate"
+    case .localLLM: return nil
     }
     return URLComponents(string: base + "/" + route)?.url
   }
@@ -670,7 +671,7 @@ enum KeyboardCore {
       let core = splitOuterWhitespace(text).core
       guard !core.isEmpty, core.utf8.count <= 24_000 else { return nil }
       return ["q": [core], "target": target, "source": source, "format": "text", "model": "nmt"]
-    case .myMemory, .microsoftTranslate, .deepL, .baiduTranslate:
+    case .myMemory, .microsoftTranslate, .deepL, .baiduTranslate, .localLLM:
       return nil // GET query / array / form body; built in makeRequest.
     }
   }
@@ -765,7 +766,7 @@ enum KeyboardCore {
       request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
     case .responses, .chat, .localChat:
       request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-    case .myMemory, .microsoftTranslate, .deepL, .baiduTranslate:
+    case .myMemory, .microsoftTranslate, .deepL, .baiduTranslate, .localLLM:
       return nil
     }
     request.httpBody = data
@@ -800,7 +801,7 @@ enum KeyboardCore {
     case .myMemory: pieces = myMemoryPieces(j)
     case .deepL: pieces = deepLPieces(j)
     case .baiduTranslate: pieces = baiduPieces(j)
-    case .microsoftTranslate: pieces = nil
+    case .microsoftTranslate, .localLLM: pieces = nil
     }
     guard let pieces else { return nil }
     let result = pieces.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)

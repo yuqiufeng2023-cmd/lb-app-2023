@@ -414,6 +414,10 @@ enum KeyboardRevocationBarrierPolicy {
       if !initial.contains(where: { $0.mode == .deepL }) { initial.append(Provider.deepLPreset) }
       if !initial.contains(where: { $0.mode == .baiduTranslate }) { initial.append(Provider.baiduPreset) }
     }
+    if !UserDefaults.standard.bool(forKey: "localLLMSeededV1") {
+      UserDefaults.standard.set(true, forKey: "localLLMSeededV1")
+      if !initial.contains(where: { $0.isLocalLLM }) { initial.append(Provider.localLLMPreset) }
+    }
     configuration = original
     let savedID = UUID(uuidString: UserDefaults.standard.string(forKey: "active") ?? "")
     active = initial.first(where: { $0.id == savedID })?.id ?? initial[0].id
@@ -822,8 +826,8 @@ enum KeyboardRevocationBarrierPolicy {
     var versions = KeyStore.remirrorAllKeys(providers: providers, generation: generation)
     // Keyless free engines have no mirror; publish a synthetic version so
     // keyboard/plugin catalogs include them (no secret exists to mirror).
-    for candidate in providers where candidate.isMyMemory {
-      versions[candidate.id] = Provider.myMemoryID.uuidString
+    for candidate in providers where candidate.isMyMemory || candidate.isLocalLLM {
+      versions[candidate.id] = candidate.id.uuidString
     }
     Self.recordEverMirroredProviderIDs(providers.map(\.id))
     let provider = current
@@ -873,7 +877,7 @@ enum KeyboardRevocationBarrierPolicy {
     // the native client re-verifies membership before sending.
     let catalog: [[String: Any]] = providers.compactMap { candidate in
       guard let version = versions[candidate.id],
-        TranslationAPI.credentialScope(candidate) != nil
+        candidate.isLocalLLM || TranslationAPI.credentialScope(candidate) != nil
       else { return nil }
       return payload(candidate, version: version, offline: false)
     }
@@ -882,7 +886,7 @@ enum KeyboardRevocationBarrierPolicy {
         guard let id = entry["providerID"] as? String,
           let candidate = providers.first(where: { $0.id.uuidString == id }),
           let version = versions[candidate.id],
-          let scope = TranslationAPI.credentialScope(candidate)
+          let scope = TranslationAPI.credentialScope(candidate) ?? "local-llm"
         else { return nil }
         return "\(id)|\(digest(candidate, offline: false))|\(KeyStore.credentialFingerprint(scope: scope, version: version))"
       }
@@ -892,7 +896,7 @@ enum KeyboardRevocationBarrierPolicy {
     let options: [[String: Any]] = providers.map { candidate in
       ["id": candidate.id.uuidString, "name": candidate.name,
        "model": candidate.model,
-       "ready": versions[candidate.id] != nil]
+       "ready": candidate.isLocalLLM ? LocalLLMManager.shared.isDownloadedSelected : versions[candidate.id] != nil]
     }
     if let data = try? JSONSerialization.data(withJSONObject: options),
       let text = String(data: data, encoding: .utf8) {
@@ -1412,6 +1416,14 @@ extension Store {
     let preset = Provider.appleFoundationModelsPreset
     return update(preset, activate: true) ? preset.id : nil
   }
+  var activeIsLocalLLM: Bool { providers.first { $0.id == active }?.isLocalLLM == true }
+  func activateLocalLLM() -> UUID? {
+    if let existing = providers.first(where: { $0.isLocalLLM }) {
+      active = existing.id; return existing.id
+    }
+    let preset = Provider.localLLMPreset
+    return update(preset, activate: true) ? preset.id : nil
+  }
 }
 // Region-translation tab: ScreenTranslationView's own mode selection
 // (region / screen / file) is the tab content. It has no photo mode, so
@@ -1825,9 +1837,14 @@ struct TranslationStatusView: View {
               } label: {
                 Label("苹果AI（免费）", systemImage: !appleOffline && store.activeIsAppleFoundationModels ? "checkmark.circle.fill" : "sparkles")
               }
+              Button {
+                if let id = store.activateLocalLLM() { pageEngineID = id.uuidString; appleOffline = false }
+              } label: {
+                Label("本地AI模型（免费·端侧）", systemImage: !appleOffline && store.activeIsLocalLLM ? "checkmark.circle.fill" : "cpu")
+              }
               // The Apple AI provider is represented by the pinned entry
               // above; excluding it here prevents a duplicate menu row.
-              ForEach(store.providers.filter { !$0.isAppleFoundationModels }) { provider in
+              ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { provider in
                 Section(provider.name) {
                   Button {
                     selectPageProvider(provider)
@@ -2052,7 +2069,7 @@ struct TranslationStatusView: View {
           translated = try await appleTranslator.translate(input, from: actual.id, to: to.id)
           model = "Apple 离线翻译"
         } else {
-          let key = p.isAppleFoundationModels ? "" : try KeyStore.requireAvailableKey(p)
+          let key = p.isKeyless ? "" : try KeyStore.requireAvailableKey(p)
           translated = try await TranslationAPI(provider: p, key: key).translate(input, from: src, to: to.english,
             custom: custom, preferenceSnapshot: captured.cloudSettings?.preferences, authorizePart: {
             accepts(captured, id: id) && (p.isKeyless || KeyStore.matches(key, provider: p))
@@ -2247,7 +2264,7 @@ struct TranslationStatusView: View {
                   Label("苹果AI（免费）", systemImage: !appleOffline && store.activeIsAppleFoundationModels ? "checkmark.circle.fill" : "sparkles")
                 }
                 // Pinned Apple AI entry above replaces its provider row.
-                ForEach(store.providers.filter { !$0.isAppleFoundationModels }) { p in
+                ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { p in
                   Section(p.name) {
                     Button {
                       pageEngineID = p.id.uuidString; store.active = p.id; appleOffline = false

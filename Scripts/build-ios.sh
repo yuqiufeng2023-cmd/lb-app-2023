@@ -60,6 +60,20 @@ xcodebuild -project LinguaBridge.xcodeproj -scheme LinguaBridge "${package_flags
 xcodebuild -project LinguaBridge.xcodeproj -scheme LinguaBridge "${package_flags[@]}" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$out/derived-device" -resultBundlePath "$out/device.xcresult" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO "${mode_flags[@]}" build 2>&1 | tee "$out/lingua-device.log" || device=$?
 printf 'simulator=%s\ndevice=%s\n' "$sim" "$device" | tee "$out/build-status.txt"
 if [[ $sim -ne 0 || $device -ne 0 ]]; then echo 'ERROR: Build failed; inspect both logs and xcresult bundles.' >&2; exit 1; fi
+# Sign the preset screenshot shortcut and embed it in the device app.
+# iOS 15+ rejects unsigned .shortcut files however delivered, and signing
+# is only possible on macOS (`shortcuts sign`). Non-fatal: if signing is
+# unavailable on this builder the app shows manual steps instead.
+device_app="$out/derived-device/Build/Products/Release-iphoneos/LinguaBridge.app"
+if command -v shortcuts >/dev/null && shortcuts sign --mode anyone \
+    --input "$PWD/Shortcuts/LinguaBridgeScreenshotTranslate.shortcut" \
+    --output "$device_app/LinguaBridgeScreenshotTranslate.shortcut" \
+    >"$out/shortcut-sign.log" 2>&1; then
+  echo 'Preset shortcut signed and embedded.' | tee -a "$out/shortcut-sign.log"
+else
+  rm -f "$device_app/LinguaBridgeScreenshotTranslate.shortcut"
+  echo 'WARNING: preset shortcut signing failed; app will show manual steps.' | tee -a "$out/shortcut-sign.log" >&2
+fi
 # Fail closed before publishing if either built product omits its extension,
 # privacy manifest, executable or resolved App Group metadata.
 sim_bundle=0

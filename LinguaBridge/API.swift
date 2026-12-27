@@ -87,7 +87,7 @@ final class NativeDeadlineReply<Value: Sendable>: @unchecked Sendable {
 
 struct Provider: Codable, Identifiable, Equatable, Sendable {
   enum Mode: String, Codable, CaseIterable, Sendable {
-    case responses, chat, localChat, gemini, claude, googleTranslate, appleFoundationModels, myMemory, microsoftTranslate, deepL, baiduTranslate
+    case responses, chat, localChat, gemini, claude, googleTranslate, appleFoundationModels, myMemory, microsoftTranslate, deepL, baiduTranslate, localLLM
     // Historical scope identifiers are frozen, never derived from translated UI labels.
     var legacyIdentifier: String {
       switch self {
@@ -102,6 +102,7 @@ struct Provider: Codable, Identifiable, Equatable, Sendable {
       case .microsoftTranslate: return "微软翻译（免费额度·需Key）"
       case .deepL: return "DeepL（免费额度·需Key）"
       case .baiduTranslate: return "百度翻译（免费额度·需Key）"
+      case .localLLM: return "本地AI模型（免费·端侧）"
       }
     }
     var displayName: String { legacyIdentifier }
@@ -151,7 +152,7 @@ struct Provider: Codable, Identifiable, Equatable, Sendable {
   }
   var isMyMemory: Bool { mode == .myMemory || id == Self.myMemoryID }
   // Engines that must never require or store an API key.
-  var isKeyless: Bool { isAppleFoundationModels || isMyMemory }
+  var isKeyless: Bool { isAppleFoundationModels || isMyMemory || mode == .localLLM }
   // Free-quota presets (key required, provider free tier).
   static var groqPreset: Provider {
     .init(name: "Groq（免费额度·需Key）", base: "https://api.groq.com/openai/v1",
@@ -192,6 +193,11 @@ struct Provider: Codable, Identifiable, Equatable, Sendable {
   }
   // The frozen preset ID / model ID also identify Apple AI: a stored copy
   // whose mode was edited must still never touch the Keychain.
+  static let localLLMID = UUID(uuidString: "A11E0000-0000-4000-8000-000000000003")!
+  static var localLLMPreset: Provider {
+    .init(id: localLLMID, name: "本地AI模型（免费·端侧）", base: "", model: "local-llm", mode: .localLLM)
+  }
+  var isLocalLLM: Bool { mode == .localLLM || id == Self.localLLMID }
   var isAppleFoundationModels: Bool {
     mode == .appleFoundationModels || id == Self.appleFoundationModelsID
       || model.trimmingCharacters(in: .whitespacesAndNewlines) == AppleFoundationModelsEngine.modelID
@@ -1656,6 +1662,7 @@ struct TranslationStreamAccumulator {
     case .deepL: throw AppError(message: "DeepL 不使用流式接口")
     case .baiduTranslate: throw AppError(message: "百度翻译不使用流式接口")
     case .appleFoundationModels: throw AppError(message: "苹果AI为端侧引擎，不使用流式接口")
+    case .localLLM: throw AppError(message: "本地AI模型为端侧引擎，不使用流式接口")
     case .responses:
       if type == "error" || type == "response.failed" || type == "response.incomplete" || type.contains("refusal") {
         throw AppError(message: "模型未正常完成流式翻译")
@@ -2658,6 +2665,18 @@ struct TranslationAPI {
       try Task.checkCancellation()
     }
     if positioned, authorizePart != nil { try await checkPermission() }
+    if provider.isLocalLLM {
+      try await checkPermission()
+      let parts = try Self.chunks(text, maximumBytes: 2_000)
+      var out = [String]()
+      for part in parts {
+        try Task.checkCancellation()
+        let core = part.trimmingCharacters(in: .whitespacesAndNewlines)
+        out.append(core.isEmpty ? part : try await LocalLLMManager.shared.translate(core, from: from, to: to))
+      }
+      try await checkPermission()
+      return out.joined(separator: "\n")
+    }
     if provider.isAppleFoundationModels {
       return try await appleFoundationModelsTranslate(text, from: from, to: to, custom: custom,
         positioned: positioned, contextSource: contextSource, contextTranslation: contextTranslation,
@@ -3323,6 +3342,7 @@ struct TranslationAPI {
       case .deepL: throw AppError(message: "DeepL 不使用流式接口")
       case .baiduTranslate: throw AppError(message: "百度翻译不使用流式接口")
       case .appleFoundationModels: throw AppError(message: "苹果AI为端侧引擎，不使用流式接口")
+    case .localLLM: throw AppError(message: "本地AI模型为端侧引擎，不使用流式接口")
       case .responses:
         return try await streamTranslation("responses", body: ["model": model, "instructions": instruction, "input": payload, "store": false], preview: preview)
       case .chat, .localChat:
@@ -3344,6 +3364,7 @@ struct TranslationAPI {
     case .deepL: throw AppError(message: "DeepL 应走独立接口")
     case .baiduTranslate: throw AppError(message: "百度翻译应走独立接口")
     case .appleFoundationModels: throw AppError(message: "苹果AI应走端侧接口")
+    case .localLLM: throw AppError(message: "本地AI模型应走端侧接口")
     case .responses:
       let j = try await translationRequest(
         "responses",
@@ -3994,11 +4015,15 @@ enum FeatureTranslationEngine: Equatable {
   // preset Provider so existing cloud-branch callers reach TranslationAPI,
   // which routes it on-device with an empty key.
   static let appleFoundationModelsID = AppleFoundationModelsEngine.modelID
+  static let localLLMID = "local-llm"
   static let currentID = ""
   case apple
   case cloud(Provider)
   static func resolve(_ selection: String, providers: [Provider], current: Provider) throws -> Self {
     if selection == appleID { return .apple }
+    if selection == localLLMID {
+      return .cloud(providers.first { $0.isLocalLLM } ?? Provider.localLLMPreset)
+    }
     if selection == appleFoundationModelsID {
       let provider = providers.first { $0.isAppleFoundationModels }
         ?? Provider.appleFoundationModelsPreset
@@ -4024,7 +4049,7 @@ enum FeatureTranslationEngine: Equatable {
   var isOnDevice: Bool {
     switch self {
     case .apple: return true
-    case .cloud(let provider): return provider.isAppleFoundationModels
+    case .cloud(let provider): return provider.isAppleFoundationModels || provider.isLocalLLM
     }
   }
   // Choosing an on-device engine for media must protect the audio as well

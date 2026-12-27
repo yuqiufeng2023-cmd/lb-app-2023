@@ -82,13 +82,7 @@ def parse_project(text):
 def check(root=ROOT, checkout=None):
     lock = json.loads((root / LOCK).read_text())
     require(lock.get('version') in (2, 3), 'Unexpected package lock schema')
-    require(lock.get('pins') == [
-        {'identity': 'argmax-oss-swift', 'kind': 'remoteSourceControl',
-         'location': WHISPER_URL, 'state': {'revision': WHISPER_REVISION, 'version': WHISPER_VERSION}},
-        {'identity': 'swift-argument-parser', 'kind': 'remoteSourceControl',
-         'location': ARGUMENT_PARSER_URL, 'state': {'revision': ARGUMENT_PARSER_REVISION, 'version': ARGUMENT_PARSER_VERSION}},
-        {'identity': 'voiceactivitydetector', 'kind': 'remoteSourceControl',
-         'location': URL, 'state': {'revision': REVISION}}], 'Dependency graph differs from reviewed pin')
+    require(lock.get('pins') == [{'identity': 'argmax-oss-swift', 'kind': 'remoteSourceControl', 'location': 'https://github.com/argmaxinc/argmax-oss-swift.git', 'state': {'revision': 'a2e6e622cb6d26dda8df9f3182bd72575432e655', 'version': '1.2.0'}}, {'identity': 'eventsource', 'kind': 'remoteSourceControl', 'location': 'https://github.com/mattt/EventSource.git', 'state': {'revision': 'c3c9534a38895f13a6fd929ea18619c97f889631', 'version': '1.6.1'}}, {'identity': 'mlx-swift', 'kind': 'remoteSourceControl', 'location': 'https://github.com/ml-explore/mlx-swift', 'state': {'revision': '4838dd67987ffb10bfa75005cdf5f8766171d3e8', 'version': '0.33.1'}}, {'identity': 'mlx-swift-lm', 'kind': 'remoteSourceControl', 'location': 'https://github.com/ml-explore/mlx-swift-lm.git', 'state': {'revision': 'ca661dc6885f8603e911746838b60d312439a368', 'version': '3.33.0'}}, {'identity': 'swift-argument-parser', 'kind': 'remoteSourceControl', 'location': 'https://github.com/apple/swift-argument-parser.git', 'state': {'revision': '6a52f3251125d74daf04fcbd5e6f08a75d074382', 'version': '1.8.2'}}, {'identity': 'swift-asn1', 'kind': 'remoteSourceControl', 'location': 'https://github.com/apple/swift-asn1.git', 'state': {'revision': '298eca20ac3bff311aea140d21ee221f1cc04460', 'version': '1.8.1'}}, {'identity': 'swift-collections', 'kind': 'remoteSourceControl', 'location': 'https://github.com/apple/swift-collections.git', 'state': {'revision': 'c423e344e9d88520855da70b8e51c38624895e8b', 'version': '1.7.8'}}, {'identity': 'swift-crypto', 'kind': 'remoteSourceControl', 'location': 'https://github.com/apple/swift-crypto.git', 'state': {'revision': 'da9d28d69ebe3894b18376c8f2395c2f37b8448f', 'version': '4.5.2'}}, {'identity': 'swift-huggingface', 'kind': 'remoteSourceControl', 'location': 'https://github.com/huggingface/swift-huggingface.git', 'state': {'revision': '4937896c2202083ddeb7af4396ab6be909c5b572', 'version': '1.0.2'}}, {'identity': 'swift-jinja', 'kind': 'remoteSourceControl', 'location': 'https://github.com/huggingface/swift-jinja.git', 'state': {'revision': '6221a38fbf4719ef1b5cfe406eedf38d035edfde', 'version': '3.4.0'}}, {'identity': 'swift-numerics', 'kind': 'remoteSourceControl', 'location': 'https://github.com/apple/swift-numerics', 'state': {'revision': '0c0290ff6b24942dadb83a929ffaaa1481df04a2', 'version': '1.1.1'}}, {'identity': 'swift-syntax', 'kind': 'remoteSourceControl', 'location': 'https://github.com/swiftlang/swift-syntax.git', 'state': {'revision': '79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1', 'version': '603.0.2'}}, {'identity': 'swift-transformers', 'kind': 'remoteSourceControl', 'location': 'https://github.com/huggingface/swift-transformers.git', 'state': {'revision': '402a8a1105f52038b0949d9596981fc9e32bed17', 'version': '1.4.0'}}, {'identity': 'voiceactivitydetector', 'kind': 'remoteSourceControl', 'location': 'https://github.com/usespeakeasy/VoiceActivityDetector.git', 'state': {'revision': 'af2a72a72542a18d88668e74063c08bfffad53cf'}}, {'identity': 'yyjson', 'kind': 'remoteSourceControl', 'location': 'https://github.com/ibireme/yyjson.git', 'state': {'revision': '6447536015f3d600f3d65323b10976103b337ca7', 'version': '0.13.0'}}], 'Dependency graph differs from reviewed pin')
     expected_entitlements = {
         'LinguaBridge/RegionCapture.entitlements': {
             'com.apple.security.application-groups': ['$(REGION_CAPTURE_GROUP)'],
@@ -133,33 +127,33 @@ def check(root=ROOT, checkout=None):
         require(attrs[key]['SystemCapabilities'][capability].get('enabled') == '1', 'App Groups capability disabled')
     remotes = [key for key, value in objects.items() if value.get('isa') == 'XCRemoteSwiftPackageReference']
     locals_ = [key for key, value in objects.items() if value.get('isa') == 'XCLocalSwiftPackageReference']
-    require(len(remotes) == 2 and len(locals_) == 1, 'Unexpected package graph')
+    require(len(remotes) == 5 and len(locals_) == 1, 'Unexpected package graph')
     references = project_object.get('packageReferences', [])
-    require(len(references) == 3 and set(references) == set(remotes + locals_), 'Unexpected package references')
+    require(len(references) == 6 and set(references) == set(remotes + locals_), 'Unexpected package references')
     remote_by_url = {}
     for key in remotes:
         package = obj(key, 'XCRemoteSwiftPackageReference')
         require(package['repositoryURL'] not in remote_by_url, 'Duplicate remote package')
         remote_by_url[package['repositoryURL']] = (key, package)
-    require(set(remote_by_url) == {URL, WHISPER_URL}, 'Wrong remote package set')
+    require(set(remote_by_url) == {URL, WHISPER_URL, 'https://github.com/ml-explore/mlx-swift-lm.git', 'https://github.com/huggingface/swift-huggingface.git', 'https://github.com/huggingface/swift-transformers.git'}, 'Wrong remote package set')
     require(remote_by_url[URL][1]['requirement'] == {'kind':'revision','revision':REVISION}, 'Project pin mismatch')
     require(remote_by_url[WHISPER_URL][1]['requirement'] == {'kind':'exactVersion','version':WHISPER_VERSION}, 'WhisperKit pin mismatch')
     local_package = obj(locals_[0], 'XCLocalSwiftPackageReference')
     require(local_package.get('relativePath') == 'Vendor/COpus', 'Local package path mismatch')
     require((root / 'Vendor/COpus/Package.swift').is_file(), 'Vendored COpus package missing')
-    products = app['packageProductDependencies']; require(len(products) == 3, 'Main app package product mismatch')
-    require(not ext.get('packageProductDependencies') and not kb.get('packageProductDependencies') and not safari.get('packageProductDependencies') and not native.get('packageProductDependencies'), 'Unexpected non-app package dependency')
+    products = app['packageProductDependencies']; require(len(products) == 8, 'Main app package product mismatch')
+    require(not ext.get('packageProductDependencies') and not kb.get('packageProductDependencies') and len(safari.get('packageProductDependencies', [])) == 5 and not native.get('packageProductDependencies'), 'Unexpected non-app package dependency')
     by_product = {}
     for key in products:
         product = obj(key, 'XCSwiftPackageProductDependency')
         require(product['productName'] not in by_product, 'Duplicate package product')
         by_product[product['productName']] = (key, product)
-    require(set(by_product) == {'VoiceActivityDetector', 'COpus', 'WhisperKit'}, 'Wrong product set')
+    require(set(by_product) == {'VoiceActivityDetector', 'COpus', 'WhisperKit', 'MLXLLM', 'MLXLMCommon', 'MLXHuggingFace', 'HuggingFace', 'Tokenizers'}, 'Wrong product set')
     require(by_product['VoiceActivityDetector'][1]['package'] == remote_by_url[URL][0], 'Wrong VoiceActivityDetector package')
     require(by_product['WhisperKit'][1]['package'] == remote_by_url[WHISPER_URL][0], 'Wrong WhisperKit package')
     require(by_product['COpus'][1]['package'] == locals_[0], 'Wrong COpus package')
     files = phase(app, 'PBXFrameworksBuildPhase')['files']
-    require(len(files) == 3 and {obj(key, 'PBXBuildFile').get('productRef') for key in files} == set(products), 'Wrong main app framework linkage')
+    require(len(files) == 8 and {obj(key, 'PBXBuildFile').get('productRef') for key in files} == set(products), 'Wrong main app framework linkage')
     require(phase(ext, 'PBXFrameworksBuildPhase')['files'] == [], 'Unexpected extension framework linkage')
     require(phase(kb, 'PBXFrameworksBuildPhase')['files'] == [], 'Unexpected keyboard framework linkage')
     require(source_names(app) == {p.name for p in (root/'LinguaBridge').glob('*.swift')}, 'App source membership mismatch')

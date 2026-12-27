@@ -637,7 +637,13 @@ enum PhotoLanguagePolicy {
                   Label("苹果AI（免费·端侧）",
                         systemImage: photoProvider.isAppleFoundationModels ? "checkmark.circle.fill" : "sparkles")
                 }
-                ForEach(store.providers.filter { !$0.isAppleFoundationModels }) { provider in
+                Button {
+                  if let id = store.activateLocalLLM() { photoEngineID = id.uuidString }
+                } label: {
+                  Label("本地AI模型（免费·端侧）",
+                        systemImage: photoProvider.isLocalLLM ? "checkmark.circle.fill" : "cpu")
+                }
+                ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { provider in
                   Button { photoEngineID = provider.id.uuidString } label: {
                     Label("\(provider.name) · \(provider.model.isEmpty ? "未配置模型" : provider.model)",
                           systemImage: photoProvider.id == provider.id ? "checkmark.circle.fill" : "circle")
@@ -962,7 +968,7 @@ enum PhotoLanguagePolicy {
             // Local unavailable (pack missing etc.): use the engine.
           }
         }
-        let key = p.isAppleFoundationModels ? "" : try KeyStore.requireAvailableKey(p)
+        let key = p.isKeyless ? "" : try KeyStore.requireAvailableKey(p)
         let api = TranslationAPI(provider: p, key: key)
         let raw = try await api.translate(
           positioned ? PositionedTranslation.payload(captured) : text, from: src.english,
@@ -1152,31 +1158,63 @@ enum PhotoLanguagePolicy {
   }
 }
 
-// One-tap install: the preset .shortcut (Take Screenshot -> automatic
-// screen translation, all parameters pre-wired) lives in the public repo;
-// shortcuts://import-shortcut opens the system add page directly, so the
-// user only taps Add. No manual action assembly.
+// One-tap install: iOS 15+ rejects unsigned .shortcut files however they
+// are delivered (import URL, share sheet, Files), so the preset shortcut
+// (Take Screenshot -> automatic screen translation, all parameters
+// pre-wired) is signed on the Mac at build time (Scripts/build-ios.sh:
+// `shortcuts sign --mode anyone`) and embedded in the app bundle. Tapping
+// install hands that signed file to the Shortcuts app via the share sheet;
+// the user only taps Add. If build-time signing was unavailable the file
+// is absent and we show the two manual steps instead of a dead button.
 enum ShortcutInstall {
-  static var url: URL? {
-    var c = URLComponents()
-    c.scheme = "shortcuts"; c.host = "import-shortcut"
-    c.queryItems = [
-      URLQueryItem(name: "url", value: "https://raw.githubusercontent.com/yuqiufeng2023-cmd/lb-app-2023/main/Shortcuts/LinguaBridgeScreenshotTranslate.shortcut"),
-      URLQueryItem(name: "name", value: "截图翻译"),
-    ]
-    return c.url
+  static var signedFileURL: URL? {
+    Bundle.main.url(forResource: "LinguaBridgeScreenshotTranslate", withExtension: "shortcut")
+  }
+  // Share under the display name so Shortcuts titles it 截图翻译.
+  static func preparedShareFile() -> URL? {
+    guard let source = signedFileURL else { return nil }
+    let dest = FileManager.default.temporaryDirectory.appendingPathComponent("截图翻译.shortcut")
+    try? FileManager.default.removeItem(at: dest)
+    do { try FileManager.default.copyItem(at: source, to: dest); return dest }
+    catch { return nil }
+  }
+}
+
+private struct ShortcutShareSheet: UIViewControllerRepresentable {
+  let fileURL: URL
+  func makeUIViewController(context: Context) -> UIActivityViewController {
+    UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+  }
+  func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+struct ShortcutInstallButton: View {
+  @State private var shareFile: URL?
+  @State private var failed = false
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Button {
+        if let file = ShortcutInstall.preparedShareFile() { shareFile = file }
+        else { failed = true }
+      } label: { Label("安装快捷指令", systemImage: "bolt.fill") }
+      if ShortcutInstall.signedFileURL == nil || failed {
+        Text("此安装包未带签名快捷指令，请手动添加：打开「快捷指令」新建，添加「截屏」，再添加本 App 的「自动翻译整屏截图」，把截屏结果选为截图参数。")
+          .font(.caption).foregroundStyle(.secondary)
+      } else {
+        Text("设置已全部预置，点「安装快捷指令」后选「快捷指令」，再点「添加快捷指令」即可。")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+    }
+    .sheet(isPresented: Binding(get: { shareFile != nil }, set: { if !$0 { shareFile = nil } })) {
+      if let shareFile { ShortcutShareSheet(fileURL: shareFile) }
+    }
   }
 }
 
 struct ShortcutGuideView: View {
   var body: some View {
     List {
-      Section {
-        if let url = ShortcutInstall.url {
-          Link(destination: url) { Label("安装快捷指令", systemImage: "bolt.fill") }
-        }
-        Text("设置已全部预置，点「安装快捷指令」后在系统页点「添加快捷指令」即可。")
-      }
+      Section { ShortcutInstallButton() }
     }.navigationTitle("截图快捷指令")
   }
 }
@@ -1420,12 +1458,14 @@ struct ExportedScreenshot: Transferable {
     Picker("翻译引擎", selection: $selection) {
       Text("Apple 离线翻译").tag(FeatureTranslationEngine.appleID)
       Text("苹果AI（免费·端侧）").tag(FeatureTranslationEngine.appleFoundationModelsID)
-      ForEach(providers.filter { !$0.isAppleFoundationModels }) {
+      Text("本地AI模型（免费·端侧）").tag(FeatureTranslationEngine.localLLMID)
+      ForEach(providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) {
         Text("\($0.name) · \($0.model)").tag($0.id.uuidString)
       }
       if selection != FeatureTranslationEngine.appleID,
          selection != FeatureTranslationEngine.appleFoundationModelsID,
-         !providers.contains(where: { $0.id.uuidString == selection && !$0.isAppleFoundationModels }) {
+         selection != FeatureTranslationEngine.localLLMID,
+         !providers.contains(where: { $0.id.uuidString == selection && !$0.isAppleFoundationModels && !$0.isLocalLLM }) {
         Text("已选引擎不可用，请重新选择").tag(selection)
       }
     }
@@ -1778,11 +1818,7 @@ struct ExportedScreenshot: Transferable {
             }.pickerStyle(.segmented)
             Toggle("译文原位覆盖", isOn: $positioned).disabled(busy)
             if mode == .shortcut {
-              if let url = ShortcutInstall.url {
-                Link(destination: url) { Label("安装快捷指令", systemImage: "bolt.fill") }
-              }
-              Text("设置已全部预置，点「安装快捷指令」后在系统页点「添加快捷指令」即可。")
-                .font(.caption).foregroundStyle(.secondary)
+              ShortcutInstallButton()
               if pendingAutomatic != nil {
                 Button("放弃待翻译截图", role: .destructive) { discardPending() }.disabled(busy)
               }
@@ -1880,6 +1916,14 @@ struct ExportedScreenshot: Transferable {
           if busy && activeRoute != current { cancel() }
         }
         .onChange(of: phase) { _, value in if value != .active { cancel(); cancelFileTranslation() } else { receive() } }
+        .task(id: busy) {
+          guard busy else { return }
+          try? await Task.sleep(for: .seconds(120))
+          if busy, !Task.isCancelled {
+            cancel()
+            error = "处理超时已自动取消，请重试。"
+          }
+        }
     }.onDisappear {
       // Switching to the photo page also removes this view; keep the
       // pending automatic screenshot and inbox state for the return trip
@@ -2081,10 +2125,15 @@ struct ExportedScreenshot: Transferable {
   private func cancel() {
     operation = UUID()
     if busy {
-      cancelling = true
-      error = cloudInFlight ? TranslationRunLease.cancellationNotice : "已取消，等待任务退出。"
+      error = cloudInFlight ? TranslationRunLease.cancellationNotice : "已取消。"
     }
     task?.cancel(); appleTranslator.cancel(); photo = nil; regionPhoto = nil
+    // Force-release immediately: busy is task != nil, and a task stuck in
+    // a system call that ignores cancellation left the page frozen with
+    // the cancel button disabled. Operation-id guards stop stale writes.
+    if let activeLeaseID { TranslationRunLease.shared.finish(.screen, id: activeLeaseID) }
+    activeLeaseID = nil; task = nil; cancelling = false
+    cloudInFlight = false; activeRoute = nil; activeAutomaticAttempt = false
   }
   private func loadRegion(_ item: PhotosPickerItem) {
     guard !busy else { return }
