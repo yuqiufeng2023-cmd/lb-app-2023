@@ -64,7 +64,7 @@ private struct ImportedPhotoMovie: Transferable {
       try authorize()
       return outcome.words
     }
-    try await MediaSpeechRetry.run(onDevice: onDevice, authorize: authorize) {
+    return try await MediaSpeechRetry.run(onDevice: onDevice, authorize: authorize) {
       try await recognizeAttempt(scratch, locale: locale, onDevice: onDevice, owner: owner)
     }
   }
