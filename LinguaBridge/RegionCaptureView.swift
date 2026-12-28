@@ -46,7 +46,12 @@ struct RegionSystemPicker: UIViewRepresentable {
     view.showsMicrophoneButton = false
     return view
   }
-  func updateUIView(_ uiView: RPSystemBroadcastPickerView, context: Context) { uiView.preferredExtension = extensionID }
+  func updateUIView(_ uiView: RPSystemBroadcastPickerView, context: Context) {
+    uiView.preferredExtension = extensionID
+    // Stretch the embedded system button over the whole row so any tap
+    // on the authorization row opens the broadcast picker.
+    for sub in uiView.subviews { sub.frame = uiView.bounds; sub.autoresizingMask = [.flexibleWidth, .flexibleHeight] }
+  }
 }
 private enum RegionPiPSelection: Identifiable {
   case demo(UUID)

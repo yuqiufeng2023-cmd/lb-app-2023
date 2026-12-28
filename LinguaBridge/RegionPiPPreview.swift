@@ -1120,11 +1120,22 @@ private struct RegionPiPStyleControls: View {
     return "授权系统广播（无 OCR）"
   }
   private func broadcastPickerRow(bundle: String) -> some View {
-    HStack {
-      Text(broadcastAuthorizationLabel)
-      Spacer()
-      RegionSystemPicker(extensionID: bundle + ".BroadcastOCR").frame(width: 50, height: 50)
-    }
+    // Whole row is the system picker: previously only the 50pt icon at the
+    // right was tappable and the label looked like a button, so users
+    // switched apps with PiP running but broadcast never started
+    // ("等待广播帧" forever). Label overlays with hit-testing off.
+    ZStack {
+      RegionSystemPicker(extensionID: bundle + ".BroadcastOCR")
+      HStack {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("第 2 步：点这里授权系统广播").font(.headline)
+          Text(broadcastAuthorizationLabel + "，在系统弹窗里选本 App 并点开始广播，然后再切到其他 App")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer()
+        Image(systemName: "record.circle").font(.title2).foregroundStyle(.red)
+      }.allowsHitTesting(false)
+    }.frame(minHeight: 64)
   }
   @ViewBuilder private var previewBroadcastControls: some View {
     if probeConfig != nil {
