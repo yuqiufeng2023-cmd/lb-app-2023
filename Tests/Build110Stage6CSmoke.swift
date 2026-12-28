@@ -8,7 +8,7 @@ import Foundation
   let a = RegionCaptureConfig(id: UUID(), armedAt: 100, x: 0.1, y: 0.75, width: 0.8, height: 0.2, landscape: true, language: "it-IT")
   precondition(a.valid && a.canStart(at: 220) && !a.canStart(at: 221) && !a.canStart(at: 99))
   let r = a.visionROI(pixelWidth: 1920, pixelHeight: 1080)!
-  precondition(abs(r.minY - 0.05) < 0.00001 && r.width == 0.8 && a.visionROI(pixelWidth: 1080, pixelHeight: 1920) == nil)
+  precondition(abs(r.minY - 0.05) < 0.00001 && r.width == 0.8 && a.visionROI(pixelWidth: 1080, pixelHeight: 1920) == r)
   let bad = RegionCaptureConfig(id: UUID(), armedAt: 100, x: .nan, y: 0, width: 1, height: 1, landscape: true, language: "it-IT")
   precondition(!bad.valid)
   try c.arm(a)

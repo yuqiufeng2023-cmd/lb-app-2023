@@ -147,7 +147,7 @@ private struct RegionCapturePollKey: Equatable {
     foregroundActive && !sceneCaptured && armed == nil && !translationEnabled && translationTask == nil && pipSelection == nil && !showDynamicPacks && channel?.configurationIsAbsent == true && RegionSceneCaptureStatus.permitsIndependentCapture
   }
   @State private var livePiPRequested = false
-  @State private var landscape = true
+  @State private var landscape = false
   @State private var contentDeduplication = false
   #if !targetEnvironment(simulator) && canImport(ScreenCaptureKit) && LINGUABRIDGE_SCK_PROBE
   @State private var showNativeProbe = false

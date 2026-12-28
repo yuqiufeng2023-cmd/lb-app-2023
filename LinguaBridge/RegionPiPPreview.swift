@@ -167,6 +167,23 @@ struct RegionPiPPlaybackTracker: Equatable {
   func broadcastState() -> RegionBroadcastState? {
     channel.broadcastStatus(for: config)?.state
   }
+  // Why no caption yet, from the producer mailbox: frame counter + state.
+  // Never includes OCR text.
+  func diagnosticText() -> String {
+    let now = Date().timeIntervalSince1970
+    guard let snap = channel.latest(for: config, now: now) else {
+      return broadcastState() == .running ? "广播已启动，未收到帧" : "未收到广播帧"
+    }
+    let frames = snap.frameSequence.map { "帧\($0) " } ?? ""
+    switch snap.state {
+    case .running: return frames + (snap.text.isEmpty ? "识别无文字" : "已识别，待稳定/翻译")
+    case .overlayDetected: return frames + "识别到画中画标记，已过滤"
+    case .wrongOrientation: return frames + "方向不匹配"
+    case .unavailable: return frames + "帧不可用"
+    case .paused: return frames + "广播已暂停"
+    case .stopped: return frames + "广播已停止"
+    }
+  }
   // Re-read the producer mailbox at every render boundary, not just at launch.
   func visible(allowed: Bool) -> RegionDynamicAppleCaption? {
     guard allowed, engineAllowed, !closed, failure == nil else { return nil }
@@ -462,7 +479,7 @@ private final class RegionPiPPausedSnapshot: @unchecked Sendable {
     let renderedDynamic = dynamicRaster.caption
     let display: String
     if dynamicDriver != nil {
-      display = renderedDynamic?.text ?? "等待有效字幕"
+      display = renderedDynamic?.text ?? "等待有效字幕\n\(dynamicDriver?.diagnosticText() ?? "")"
     } else if probeLabel != nil {
       // A changing synthetic clock helps distinguish live rendering from a frozen last frame.
       let elapsed = Int(max(0, ProcessInfo.processInfo.systemUptime - origin))

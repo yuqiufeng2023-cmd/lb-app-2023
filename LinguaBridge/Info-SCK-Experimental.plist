@@ -8,8 +8,8 @@
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.20</string>
-<key>CFBundleVersion</key><string>119</string>
+<key>CFBundleShortVersionString</key><string>0.9.21</string>
+<key>CFBundleVersion</key><string>120</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.linguabridge.ai.interpreter.screenshot</string><key>CFBundleURLSchemes</key><array><string>linguabridge</string></array></dict></array>
 <key>NSLocalNetworkUsageDescription</key><string>连接您指定的局域网 Ollama 或 LM Studio 翻译服务。</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

@@ -40,6 +40,7 @@ import Foundation
       check(gate.activate(other), "new session")
       check(gate.renderCue(current: refreshed, session: session, renderer: renderer, allowed: true, now: now+3) == nil, "old renderer no new session")
       check(RegionDynamicAppleText.source("LBPIP6E Ciao") == nil && RegionDynamicAppleText.source("你好 Ciao") == nil, "marker/CJK rejection")
+      check(RegionDynamicAppleText.source("星期五\nBuon Natale a tutti\n等待有效字幕") == "Buon Natale a tutti", "CJK lines dropped, Latin kept")
     }
     print("PASS \(count) native PiP authorization and current-caption assertions")
   }

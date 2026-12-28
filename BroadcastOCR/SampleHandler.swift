@@ -289,7 +289,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
           publish(.running, frameTime: frameTime, diagnosticFrame: true, diagnosticOCRCompleted: true)
           return
         }
-        let observations = request.results ?? []
+        let observations = (request.results ?? []).sorted { $0.boundingBox.maxY > $1.boundingBox.maxY }
         guard let raw = RegionOCRTextCollector.collect(count: observations.count, requireComplete: false,
           candidate: { observations[$0].topCandidates(1).first?.string }) else { publish(.unavailable); return }
         if RegionOverlayGuard.containsMarker(raw) { publish(.overlayDetected); return }
@@ -318,7 +318,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
   // Both diagnostic modes reject incomplete or over-limit results. Avoid
   // extracting up to 40 candidates when rejection is already certain.
   private static func diagnosticText(_ request: VNRecognizeTextRequest) -> String {
-    guard let observations = request.results else { return "" }
+    guard let rawObservations = request.results else { return "" }
+    let observations = rawObservations.sorted { $0.boundingBox.maxY > $1.boundingBox.maxY }
     return RegionOCRTextCollector.collect(count: observations.count, requireComplete: true,
       candidate: { observations[$0].topCandidates(1).first?.string }) ?? ""
   }
@@ -373,7 +374,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
     if state != .running || (text.isEmpty && !preserveStability) { stability.reset(); contentGate.reset() }
     if state != .running || diagnosticOCRCompleted != true { fixtureGate.reset() }
     do {
-      guard try channel.publishResult(.init(id: session.id, time: frameTime ?? Date().timeIntervalSince1970, state: state, text: text, previousMatchingTime: previousMatchingTime, diagnosticFrame: diagnosticFrame, segmentID: pauseState.segmentID, cueID: text.isEmpty ? nil : stability.cueID, diagnosticOCRCompleted: diagnosticOCRCompleted, fixtureCue: fixtureCue), lockWait: lockWait) else {
+      guard try channel.publishResult(.init(id: session.id, time: frameTime ?? Date().timeIntervalSince1970, state: state, text: text, previousMatchingTime: previousMatchingTime, diagnosticFrame: diagnosticFrame, segmentID: pauseState.segmentID, cueID: text.isEmpty ? nil : stability.cueID, diagnosticOCRCompleted: diagnosticOCRCompleted, fixtureCue: fixtureCue, frameSequence: frameSequence), lockWait: lockWait) else {
         resetObservations()
         finish("共享字幕通道未接受本次快照，采集已停止，请重新准备")
         return

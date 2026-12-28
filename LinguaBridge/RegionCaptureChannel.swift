@@ -138,8 +138,11 @@ struct RegionCaptureConfig: Codable, Equatable {
     valid && now.isFinite && now >= armedAt && now - armedAt <= 120
   }
   func visionROI(pixelWidth: Int, pixelHeight: Int) -> CGRect? {
-    guard valid, performsOCR, pixelWidth > 0, pixelHeight > 0, pixelWidth != pixelHeight,
-      (pixelWidth > pixelHeight) == landscape else { return nil }
+    // Normalized crop applies in either orientation: portrait chat and
+    // landscape video both OCR. (The landscape flag defaulted true while
+    // its toggle was unmounted, so portrait frames all read
+    // wrongOrientation and no subtitle ever appeared.)
+    guard valid, performsOCR, pixelWidth > 0, pixelHeight > 0, pixelWidth != pixelHeight else { return nil }
     let w = min(width, 1 - x), h = min(height, 1 - y)
     guard w > 0, h > 0 else { return nil }
     return CGRect(x: x, y: 1 - y - h, width: w, height: h)
@@ -221,9 +224,19 @@ enum RegionDynamicAppleText {
     }
   }
   static func source(_ raw: String) -> String? {
-    guard raw.utf8.count <= 512, !RegionOverlayGuard.containsMarker(raw), !hasCJK(raw) else { return nil }
-    let value = RegionOCRTypography.canonical(RegionFrameStability.normalized(raw))
-    guard !value.isEmpty, value.utf8.count <= 512, value.unicodeScalars.contains(where: {
+    guard raw.utf8.count <= RegionCaptureSnapshot.maxTextBytes else { return nil }
+    // Drop lines carrying CJK (host UI, our own translated overlay) or the
+    // PiP marker; Latin lines on the same screen (e.g. WhatsApp messages
+    // beside a Chinese date divider) remain translatable. A single mixed
+    // line is dropped whole, never partially trusted.
+    var lines = raw.split(whereSeparator: \.isNewline).map(String.init)
+      .filter { !hasCJK($0) && !RegionOverlayGuard.containsMarker($0) }
+    // Over budget: keep the newest (bottom) lines that fit; a single
+    // oversized line is still rejected outright.
+    while lines.count > 1, lines.joined(separator: "\n").utf8.count > 512 { lines.removeFirst() }
+    let value = RegionOCRTypography.canonical(RegionFrameStability.normalized(lines.joined(separator: "\n")))
+    guard !value.isEmpty, value.utf8.count <= 512, !hasCJK(value),
+      !RegionOverlayGuard.containsMarker(value), value.unicodeScalars.contains(where: {
       (65...90).contains($0.value) || (97...122).contains($0.value) || (0xC0...0x24F).contains($0.value)
     }) else { return nil }
     return value
@@ -535,6 +548,8 @@ struct RegionCaptureSnapshot: Codable, Equatable {
   // True only after Vision actually completes in the status-only probe.
   var diagnosticOCRCompleted: Bool? = nil
   var fixtureCue: RegionFixtureCue? = nil
+  // Producer video-frame counter for on-screen diagnostics only.
+  var frameSequence: UInt64? = nil
   var run: RegionCaptureRun? {
     segmentID.map { RegionCaptureRun(sessionID: id, segmentID: $0) }
   }
