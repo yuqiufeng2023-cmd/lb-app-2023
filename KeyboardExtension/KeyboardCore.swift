@@ -94,13 +94,22 @@ enum KeyboardCore {
     var seen = Set<String>()
     return candidates.filter { seen.insert($0).inserted }
   }
+  // Same probe as RegionCaptureChannel: create the (possibly not yet
+  // existing) container directory and prove writability with a probe file.
+  static func containerIsUsable(_ url: URL) -> Bool {
+    let fm = FileManager.default
+    do { try fm.createDirectory(at: url, withIntermediateDirectories: true) } catch { return false }
+    var isDirectory: ObjCBool = false
+    guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else { return false }
+    let probe = url.appendingPathComponent(".lb-probe-\(ProcessInfo.processInfo.processIdentifier)")
+    do { try Data([0x4c]).write(to: probe); try? fm.removeItem(at: probe); return true }
+    catch { return false }
+  }
   static func resolvedAppGroup(bundleID: String? = Bundle.main.bundleIdentifier,
                                lookup: (String) -> URL?) -> String? {
     for group in candidateAppGroups(bundleID: bundleID) {
       guard let url = lookup(group), url.isFileURL else { continue }
-      var isDirectory: ObjCBool = false
-      guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
-        FileManager.default.isWritableFile(atPath: url.path) else { continue }
+      guard Self.containerIsUsable(url) else { continue }
       return group
     }
     return nil

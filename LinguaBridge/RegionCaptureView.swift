@@ -244,7 +244,7 @@ private struct RegionCapturePollKey: Equatable {
   private func startDynamic() {
     error = ""
     guard channel != nil else {
-      error = "共享容器不可用：项目组与全能签授权组（.1–.5）都打不开，跨应用广播无法启动。签名时请保留扩展并开启 App Group；或改用屏幕翻译的快捷指令截屏翻译。"; return
+      error = "共享容器不可用：各候选组探测结果如下，跨应用广播无法启动。或改用屏幕翻译的快捷指令截屏翻译。\n" + RegionCaptureChannel.diagnosticsText(); return
     }
     guard foregroundActive, !sceneCaptured else {
       error = "请先停止其他系统广播或投屏，再开始区域翻译。"; return

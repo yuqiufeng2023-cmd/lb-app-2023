@@ -1447,16 +1447,47 @@ struct RegionCaptureChannel {
     var seen = Set<String>()
     return candidates.filter { seen.insert($0).inserted }
   }
-  // A candidate is accepted only if its container exists and is actually
-  // writable (containerURL can return a path the sandbox then denies).
+  // containerURL may return a path whose directory does not exist yet
+  // (first use / freshly entitled group): existence+writable checks then
+  // fail on a perfectly usable container. Create it and prove writability
+  // with a real probe file instead.
+  static func containerIsUsable(_ url: URL) -> Bool {
+    let fm = FileManager.default
+    do { try fm.createDirectory(at: url, withIntermediateDirectories: true) } catch { return false }
+    var isDirectory: ObjCBool = false
+    guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else { return false }
+    let probe = url.appendingPathComponent(".lb-probe-\(ProcessInfo.processInfo.processIdentifier)")
+    do { try Data([0x4c]).write(to: probe); try? fm.removeItem(at: probe); return true }
+    catch { return false }
+  }
+  struct GroupDiagnostic: Equatable {
+    let group: String; let path: String?; let usable: Bool
+    var line: String { "\(group)：\(path ?? "nil")\(path == nil ? "" : usable ? " 可写" : " 不可写")" }
+  }
+  static func groupDiagnostics(configured: String?,
+                               bundleID: String? = Bundle.main.bundleIdentifier,
+                               lookup: (String) -> URL?) -> [GroupDiagnostic] {
+    candidateGroups(configured: configured, bundleID: bundleID).map { group in
+      let url = lookup(group)
+      return GroupDiagnostic(group: group, path: url?.path,
+                             usable: url.map { $0.isFileURL && containerIsUsable($0) } ?? false)
+    }
+  }
+  #if canImport(Darwin)
+  static func diagnosticsText() -> String {
+    let configured = Bundle.main.object(forInfoDictionaryKey: "RegionCaptureGroup") as? String
+    return groupDiagnostics(configured: configured, lookup: {
+      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+    }).map(\.line).joined(separator: "\n")
+  }
+  #endif
+  // First candidate whose container can be created and written wins.
   static func resolvedSharedContainer(configured: String?,
                                       bundleID: String? = Bundle.main.bundleIdentifier,
                                       lookup: (String) -> URL?) -> (group: String, url: URL)? {
     for group in candidateGroups(configured: configured, bundleID: bundleID) {
       guard let url = lookup(group), url.isFileURL else { continue }
-      var isDirectory: ObjCBool = false
-      guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
-        FileManager.default.isWritableFile(atPath: url.path) else { continue }
+      guard Self.containerIsUsable(url) else { continue }
       return (group, url)
     }
     return nil

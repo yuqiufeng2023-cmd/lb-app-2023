@@ -186,7 +186,11 @@ import Glibc
       precondition(RegionCaptureChannel.sharedContainer(configured: group, lookup: { _ in folder }) == nil)
     }
     precondition(RegionCaptureChannel.sharedContainer(configured: "group.example.valid", lookup: { _ in nil }) == nil)
-    precondition(RegionCaptureChannel.sharedContainer(configured: "group.example.valid", lookup: { _ in folder.appendingPathComponent("missing") }) == nil)
+    // containerURL path not yet created (first use) must be created+probed, not rejected.
+    precondition(RegionCaptureChannel.sharedContainer(configured: "group.example.valid", lookup: { _ in folder.appendingPathComponent("missing") }) != nil)
+    let diags = RegionCaptureChannel.groupDiagnostics(configured: nil, bundleID: "app.potato3375.rain5483",
+      lookup: { $0 == "group.df7cc2efaab1310e.1" ? folder.appendingPathComponent("diag1") : nil })
+    precondition(diags.count == 7 && diags.last?.usable == false && diags[2].usable && diags[2].path != nil && diags[0].path == nil)
     // Re-signed profile: project group unauthorized, only .3 opens -> .3 wins;
     // host and BroadcastOCR bundle IDs derive identical candidate order.
     precondition(RegionCaptureChannel.resolvedSharedContainer(

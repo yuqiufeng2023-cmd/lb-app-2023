@@ -98,9 +98,13 @@ struct LocalLLMModel: Identifiable, Equatable {
     for group in candidates where seen.insert(group).inserted {
       guard let url = FileManager.default.containerURL(
               forSecurityApplicationGroupIdentifier: group), url.isFileURL else { continue }
-      var isDirectory: ObjCBool = false
-      guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
-        FileManager.default.isWritableFile(atPath: url.path) else { continue }
+      // Create-then-probe, matching RegionCaptureChannel/KeyboardCore:
+      // the container directory may not exist yet on first use.
+      let fm = FileManager.default
+      guard (try? fm.createDirectory(at: url, withIntermediateDirectories: true)) != nil else { continue }
+      let probe = url.appendingPathComponent(".lb-probe-\(ProcessInfo.processInfo.processIdentifier)")
+      guard (try? Data([0x4c]).write(to: probe)) != nil else { continue }
+      try? fm.removeItem(at: probe)
       return (group, url)
     }
     return nil
