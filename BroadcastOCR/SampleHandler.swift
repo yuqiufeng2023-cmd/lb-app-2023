@@ -41,10 +41,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
   private func startSession() {
     guard !started, !ended else { return }
     started = true
-    let configured = Bundle.main.object(forInfoDictionaryKey: "RegionCaptureGroup") as? String
-    guard let folder = RegionCaptureChannel.sharedContainer(configured: configured, lookup: {
-      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
-    }) else {
+    guard let folder = RegionCaptureChannel.sharedContainer() else {
       finish("共享容器不可用，请检查 App Group 签名"); return
     }
     let channel = RegionCaptureChannel(directory: folder)

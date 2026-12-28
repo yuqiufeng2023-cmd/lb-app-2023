@@ -75,7 +75,46 @@ struct KeyboardLanguage: Equatable, Sendable {
 
 enum KeyboardCore {
   static let contextLimit = 500
-  static let appGroup = "group.com.linguabridge.ai.interpreter"
+  static let defaultAppGroup = "group.com.linguabridge.ai.interpreter"
+  // Groups the user's 全能签 certificate profile actually entitles (main app
+  // and all extensions list these; the project's own group above is not in
+  // the profile). Candidate order and writable probe MUST match
+  // RegionCaptureChannel.candidateGroups so keyboard, Safari, main app and
+  // BroadcastOCR all resolve the same first writable container.
+  static let resignAuthorizedAppGroups = (1...5).map { "group.df7cc2efaab1310e.\($0)" }
+  static func candidateAppGroups(bundleID: String? = Bundle.main.bundleIdentifier) -> [String] {
+    var candidates = [defaultAppGroup]
+    if var base = bundleID, !base.isEmpty {
+      for suffix in [".BroadcastOCR", ".KeyboardExtension", ".SafariExtension"] where base.hasSuffix(suffix) {
+        base = String(base.dropLast(suffix.count))
+      }
+      candidates.append("group." + base)
+    }
+    candidates += resignAuthorizedAppGroups
+    var seen = Set<String>()
+    return candidates.filter { seen.insert($0).inserted }
+  }
+  static func resolvedAppGroup(bundleID: String? = Bundle.main.bundleIdentifier,
+                               lookup: (String) -> URL?) -> String? {
+    for group in candidateAppGroups(bundleID: bundleID) {
+      guard let url = lookup(group), url.isFileURL else { continue }
+      var isDirectory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
+        FileManager.default.isWritableFile(atPath: url.path) else { continue }
+      return group
+    }
+    return nil
+  }
+  private static let cachedResolvedAppGroup: String? = {
+    #if canImport(Darwin)
+      return resolvedAppGroup(lookup: {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+      })
+    #else
+      return nil
+    #endif
+  }()
+  static var appGroup: String { cachedResolvedAppGroup ?? defaultAppGroup }
   static let providerJSONKey = "keyboardProviderJSON"
   // The authorization manifest lives in its own App Group file,
   // separate from the provider configuration JSON, and is written

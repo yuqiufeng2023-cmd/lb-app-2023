@@ -183,10 +183,7 @@ private struct RegionCapturePollKey: Equatable {
     Language.all.first(where: { $0.id == id })?.name ?? id
   }
   private var channel: RegionCaptureChannel? {
-    let configured = Bundle.main.object(forInfoDictionaryKey: "RegionCaptureGroup") as? String
-    return RegionCaptureChannel.sharedContainer(configured: configured, lookup: {
-      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
-    }).map { RegionCaptureChannel(directory: $0) }
+    RegionCaptureChannel.sharedContainer().map { RegionCaptureChannel(directory: $0) }
   }
   var body: some View {
     NavigationStack { captureLifecycle }
@@ -247,7 +244,7 @@ private struct RegionCapturePollKey: Equatable {
   private func startDynamic() {
     error = ""
     guard channel != nil else {
-      error = "共享容器不可用：全能签重签名时 App Group 权限被去掉或改名，跨应用广播无法启动。签名时请保留扩展并开启 App Group；或改用屏幕翻译的快捷指令截屏翻译。"; return
+      error = "共享容器不可用：项目组与全能签授权组（.1–.5）都打不开，跨应用广播无法启动。签名时请保留扩展并开启 App Group；或改用屏幕翻译的快捷指令截屏翻译。"; return
     }
     guard foregroundActive, !sceneCaptured else {
       error = "请先停止其他系统广播或投屏，再开始区域翻译。"; return

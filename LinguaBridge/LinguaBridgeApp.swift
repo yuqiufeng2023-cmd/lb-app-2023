@@ -595,7 +595,12 @@ enum KeyboardRevocationBarrierPolicy {
     var safariCredentialFingerprint: String? = nil
     var safariCatalogDigest: String? = nil
   }
-  private static let keyboardAppGroup = "group.com.linguabridge.ai.interpreter"
+  // Same resolution as the keyboard/Safari extensions (KeyboardCore.appGroup)
+  // and BroadcastOCR: first writable candidate, incl. the 全能签 profile's
+  // authorized groups. Falls back to the project group when none resolves.
+  private static var keyboardAppGroup: String {
+    RegionCaptureChannel.resolvedSharedGroup() ?? RegionCaptureChannel.defaultGroup
+  }
   private static let keyboardManifestFileName = "credential-auth.json"
   private static let keyboardGenerationCounterKey = "keyboardAuthGenerationCounter"
   private static let keyboardPendingMirrorRevocationsKey = "keyboardPendingMirrorRevocations"

@@ -187,6 +187,15 @@ import Glibc
     }
     precondition(RegionCaptureChannel.sharedContainer(configured: "group.example.valid", lookup: { _ in nil }) == nil)
     precondition(RegionCaptureChannel.sharedContainer(configured: "group.example.valid", lookup: { _ in folder.appendingPathComponent("missing") }) == nil)
+    // Re-signed profile: project group unauthorized, only .3 opens -> .3 wins;
+    // host and BroadcastOCR bundle IDs derive identical candidate order.
+    precondition(RegionCaptureChannel.resolvedSharedContainer(
+      configured: RegionCaptureChannel.defaultGroup, bundleID: "com.linguabridge.ai.interpreter",
+      lookup: { $0 == "group.df7cc2efaab1310e.3" ? folder : nil })?.group == "group.df7cc2efaab1310e.3")
+    precondition(RegionCaptureChannel.candidateGroups(configured: nil, bundleID: "app.potato3375.rain5483")
+      == RegionCaptureChannel.candidateGroups(configured: nil, bundleID: "app.potato3375.rain5483.BroadcastOCR"))
+    precondition(RegionCaptureChannel.candidateGroups(configured: nil, bundleID: "app.potato3375.rain5483").suffix(5)
+      == RegionCaptureChannel.resignAuthorizedGroups)
     // Distinct processes race to arm. Only one may win.
     for _ in 0..<12 {
       let a = configuration(), b = configuration()

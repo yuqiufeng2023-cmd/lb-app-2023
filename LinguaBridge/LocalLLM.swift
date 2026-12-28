@@ -80,8 +80,36 @@ struct LocalLLMModel: Identifiable, Equatable {
 @MainActor final class LocalLLMManager: ObservableObject {
   static let shared = LocalLLMManager()
   static let selectionKey = "localLLMModelRepoV1"
+  // This file compiles into both the main app and the Safari extension, so
+  // it cannot use RegionCaptureChannel (absent from Safari) or KeyboardCore
+  // (absent from main). Candidate order/writable probe duplicate theirs:
+  // project group, group.<host bundle ID>, then the 全能签 profile's
+  // authorized groups -- every component resolves the same container.
+  private static let cachedShared: (group: String, url: URL)? = {
+    var candidates = ["group.com.linguabridge.ai.interpreter"]
+    if var base = Bundle.main.bundleIdentifier, !base.isEmpty {
+      for suffix in [".BroadcastOCR", ".KeyboardExtension", ".SafariExtension"] where base.hasSuffix(suffix) {
+        base = String(base.dropLast(suffix.count))
+      }
+      candidates.append("group." + base)
+    }
+    candidates += (1...5).map { "group.df7cc2efaab1310e.\($0)" }
+    var seen = Set<String>()
+    for group in candidates where seen.insert(group).inserted {
+      guard let url = FileManager.default.containerURL(
+              forSecurityApplicationGroupIdentifier: group), url.isFileURL else { continue }
+      var isDirectory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
+        FileManager.default.isWritableFile(atPath: url.path) else { continue }
+      return (group, url)
+    }
+    return nil
+  }()
+  private static var sharedDefaults: UserDefaults? {
+    cachedShared.flatMap { UserDefaults(suiteName: $0.group) }
+  }
   @Published private(set) var selectedRepo: String =
-    UserDefaults(suiteName: "group.com.linguabridge.ai.interpreter")?
+    LocalLLMManager.sharedDefaults?
       .string(forKey: LocalLLMManager.selectionKey)
       ?? UserDefaults.standard.string(forKey: LocalLLMManager.selectionKey)
       ?? LocalLLMModel.all[0].repoID
@@ -101,8 +129,7 @@ struct LocalLLMModel: Identifiable, Equatable {
     // App Group container so the Safari extension native handler can run
     // the same downloaded model; falls back to Application Support when
     // the group is unavailable (re-signing).
-    let support = FileManager.default.containerURL(
-        forSecurityApplicationGroupIdentifier: "group.com.linguabridge.ai.interpreter")
+    let support = Self.cachedShared?.url
       ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
       ?? FileManager.default.temporaryDirectory
     return support.appendingPathComponent(
@@ -124,7 +151,7 @@ struct LocalLLMModel: Identifiable, Equatable {
     guard model.repoID != selectedRepo else { return }
     selectedRepo = model.repoID
     UserDefaults.standard.set(model.repoID, forKey: Self.selectionKey)
-    UserDefaults(suiteName: "group.com.linguabridge.ai.interpreter")?
+    Self.sharedDefaults?
       .set(model.repoID, forKey: Self.selectionKey)
     if containerRepo != model.repoID { container = nil; containerRepo = nil }
     lastError = ""

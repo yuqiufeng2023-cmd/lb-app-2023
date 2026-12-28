@@ -53,17 +53,17 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
   @AppStorage("textAppleOfflineV110") private var appleOffline = false
   // Safari plugin language choice, shared with the extension popup through
   // the App Group defaults (same safari* keys the native handler reads).
-  @AppStorage("safariSourceID", store: UserDefaults(suiteName: "group.com.linguabridge.ai.interpreter"))
+  @AppStorage("safariSourceID", store: RegionCaptureChannel.sharedDefaults())
   private var safariSourceID = "auto"
-  @AppStorage("safariTargetID", store: UserDefaults(suiteName: "group.com.linguabridge.ai.interpreter"))
+  @AppStorage("safariTargetID", store: RegionCaptureChannel.sharedDefaults())
   private var safariTargetID = "zh-CN"
-  @AppStorage("safariProviderID", store: UserDefaults(suiteName: "group.com.linguabridge.ai.interpreter"))
+  @AppStorage("safariProviderID", store: RegionCaptureChannel.sharedDefaults())
   private var safariProviderID = ""
-  @AppStorage("safariAutoTranslate", store: UserDefaults(suiteName: "group.com.linguabridge.ai.interpreter"))
+  @AppStorage("safariAutoTranslate", store: RegionCaptureChannel.sharedDefaults())
   private var safariAutoTranslate = false
-  @AppStorage("safariEngineStatus", store: UserDefaults(suiteName: "group.com.linguabridge.ai.interpreter"))
+  @AppStorage("safariEngineStatus", store: RegionCaptureChannel.sharedDefaults())
   private var safariEngineStatus = ""
-  @AppStorage("safariEngineName", store: UserDefaults(suiteName: "group.com.linguabridge.ai.interpreter"))
+  @AppStorage("safariEngineName", store: RegionCaptureChannel.sharedDefaults())
   private var safariEngineName = ""
   @AppStorage("textPageEngineV1") private var textPageEngineID = ""
   var embedded = false

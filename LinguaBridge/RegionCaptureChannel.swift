@@ -1415,18 +1415,27 @@ struct RegionMailboxContentionBudget {
 
 struct RegionCaptureChannel {
   static let defaultGroup = "group.com.linguabridge.ai.interpreter"
+  // Groups the user's 全能签 certificate profile actually entitles (verified
+  // on the re-signed 0.9.17 IPAs: main app and all three extensions list
+  // group.df7cc2efaab1310e.1 ... .5, while the project's own group above is
+  // NOT in the profile, so containerURL for it returns nil after re-sign).
+  // Keep this list and its order identical in KeyboardCore (keyboard/Safari)
+  // and LocalLLMManager (main/Safari): every component must resolve the
+  // same first writable candidate or they land in different containers.
+  static let resignAuthorizedGroups = (1...5).map { "group.df7cc2efaab1310e.\($0)" }
   let directory: URL
-  // Both binaries resolve the same configured group; reject an unresolved
-  // build variable or invalid identifier rather than selecting another group.
-  // Re-signing tools (e.g. 全能签) may rewrite the bundle ID and the App
-  // Group to match it, or drop the group entitlement entirely. Probe, in
-  // order: the configured group, then group.<host bundle ID> derived by
-  // stripping known extension suffixes -- host and extension derive the
-  // same candidates, so they still meet in one container. A candidate is
-  // accepted only if it exists and is actually writable (containerURL can
-  // return a path the sandbox then denies).
-  static func sharedContainer(configured: String?, bundleID: String? = Bundle.main.bundleIdentifier,
-                              lookup: (String) -> URL?) -> URL? {
+  private static func isValidGroup(_ group: String) -> Bool {
+    group.hasPrefix("group.") && group.count > 6 && group.utf8.count <= 255 &&
+      group.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 }
+  }
+  // Candidate order, identical in host and every extension: configured
+  // group, group.<host bundle ID> (extension suffix stripped, so host and
+  // extension derive the same value), then the re-sign profile's groups.
+  // An invalid configured value (e.g. an unresolved build variable) fails
+  // closed with no candidates rather than selecting another group.
+  static func candidateGroups(configured: String?,
+                              bundleID: String? = Bundle.main.bundleIdentifier) -> [String] {
+    if let configured, !isValidGroup(configured) { return [] }
     var candidates = [configured ?? defaultGroup]
     if var base = bundleID, !base.isEmpty {
       for suffix in [".BroadcastOCR", ".KeyboardExtension", ".SafariExtension"] where base.hasSuffix(suffix) {
@@ -1434,18 +1443,43 @@ struct RegionCaptureChannel {
       }
       candidates.append("group." + base)
     }
+    candidates += resignAuthorizedGroups
     var seen = Set<String>()
-    for group in candidates where seen.insert(group).inserted {
-      guard group.hasPrefix("group."), group.count > 6, group.utf8.count <= 255,
-        group.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 }),
-        let url = lookup(group), url.isFileURL else { continue }
+    return candidates.filter { seen.insert($0).inserted }
+  }
+  // A candidate is accepted only if its container exists and is actually
+  // writable (containerURL can return a path the sandbox then denies).
+  static func resolvedSharedContainer(configured: String?,
+                                      bundleID: String? = Bundle.main.bundleIdentifier,
+                                      lookup: (String) -> URL?) -> (group: String, url: URL)? {
+    for group in candidateGroups(configured: configured, bundleID: bundleID) {
+      guard let url = lookup(group), url.isFileURL else { continue }
       var isDirectory: ObjCBool = false
       guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
         FileManager.default.isWritableFile(atPath: url.path) else { continue }
-      return url
+      return (group, url)
     }
     return nil
   }
+  static func sharedContainer(configured: String?, bundleID: String? = Bundle.main.bundleIdentifier,
+                              lookup: (String) -> URL?) -> URL? {
+    resolvedSharedContainer(configured: configured, bundleID: bundleID, lookup: lookup)?.url
+  }
+  #if canImport(Darwin)
+  // Resolved once per process: entitlements cannot change while running,
+  // and the region view polls `channel` repeatedly.
+  private static let cachedResolved: (group: String, url: URL)? = {
+    let configured = Bundle.main.object(forInfoDictionaryKey: "RegionCaptureGroup") as? String
+    return resolvedSharedContainer(configured: configured, lookup: {
+      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+    })
+  }()
+  static func resolvedSharedGroup() -> String? { cachedResolved?.group }
+  static func sharedContainer() -> URL? { cachedResolved?.url }
+  static func sharedDefaults() -> UserDefaults? {
+    resolvedSharedGroup().flatMap { UserDefaults(suiteName: $0) }
+  }
+  #endif
   // One stable inode shared by every cooperating host/extension writer. It
   // contains no payload and MUST NOT be unlinked during session cleanup.
   static let lockFilename = ".region-mailbox.lock"
