@@ -1428,6 +1428,32 @@ struct RegionMailboxContentionBudget {
   }
 }
 
+// Extension-start heartbeat, written to EVERY usable candidate container
+// before any session check can fail. If host and extension ever resolve
+// different groups (re-signing), the host still finds this in its own
+// container and can show which stage/group/bundle the extension reached,
+// instead of an unexplained "未收到广播帧". No screen content, ever.
+struct RegionBroadcastHeartbeat: Codable, Equatable {
+  let time: TimeInterval
+  let stage: String
+  let bundleID: String?
+  let selectedGroup: String?
+  let configID: UUID?
+  let detail: String
+  var valid: Bool {
+    time.isFinite && time > 0 && !stage.isEmpty && stage.utf8.count <= 64 &&
+      detail.utf8.count <= 256 && (bundleID?.utf8.count ?? 0) <= 255 &&
+      (selectedGroup?.utf8.count ?? 0) <= 255
+  }
+  // Short group tail for the PiP diagnostic line, e.g. ".1".
+  var shortGroup: String {
+    guard let selectedGroup else { return "无" }
+    if let tail = selectedGroup.split(separator: ".").last,
+       selectedGroup.hasPrefix("group.df7cc2efaab1310e.") { return ".\(tail)" }
+    return selectedGroup
+  }
+}
+
 struct RegionCaptureChannel {
   static let defaultGroup = "group.com.linguabridge.ai.interpreter"
   // Groups the user's 全能签 certificate profile actually entitles (verified
@@ -1510,6 +1536,52 @@ struct RegionCaptureChannel {
   static func sharedContainer(configured: String?, bundleID: String? = Bundle.main.bundleIdentifier,
                               lookup: (String) -> URL?) -> URL? {
     resolvedSharedContainer(configured: configured, bundleID: bundleID, lookup: lookup)?.url
+  }
+  // Every candidate whose container can be created and written, in order.
+  static func usableCandidates(configured: String?,
+                               bundleID: String? = Bundle.main.bundleIdentifier,
+                               lookup: (String) -> URL?) -> [(group: String, url: URL)] {
+    candidateGroups(configured: configured, bundleID: bundleID).compactMap { group in
+      guard let url = lookup(group), url.isFileURL, containerIsUsable(url) else { return nil }
+      return (group, url)
+    }
+  }
+  // Broadcast-extension selection: prefer the candidate that actually holds
+  // the host-armed configuration (startable first, then any config) over
+  // the first writable one. If re-signing ever makes host and extension
+  // resolve different first-writable groups, the extension still lands in
+  // the host's container; first-writable remains the no-config fallback so
+  // the heartbeat/failure stays visible to the host.
+  static func resolvedForBroadcast(configured: String?,
+                                   bundleID: String? = Bundle.main.bundleIdentifier,
+                                   now: TimeInterval,
+                                   lookup: (String) -> URL?)
+    -> (selected: (group: String, url: URL)?, candidates: [(group: String, url: URL)]) {
+    let candidates = usableCandidates(configured: configured, bundleID: bundleID, lookup: lookup)
+    var configBearing: (group: String, url: URL)?
+    for candidate in candidates {
+      guard let config = RegionCaptureChannel(directory: candidate.url).config() else { continue }
+      if config.canStart(at: now) { return (candidate, candidates) }
+      if configBearing == nil { configBearing = candidate }
+    }
+    return (configBearing ?? candidates.first, candidates)
+  }
+  private var heartbeatURL: URL { directory.appendingPathComponent("broadcast-heartbeat.json") }
+  func writeHeartbeat(_ heartbeat: RegionBroadcastHeartbeat) {
+    guard heartbeat.valid else { return }
+    try? writeMailbox(heartbeat, to: heartbeatURL)
+  }
+  func readHeartbeat() -> RegionBroadcastHeartbeat? {
+    guard let value = read(RegionBroadcastHeartbeat.self, heartbeatURL), value.valid else { return nil }
+    return value
+  }
+  // Best effort to every usable candidate: whichever container the host
+  // resolved, it can read the extension's stage from there.
+  static func writeHeartbeat(_ heartbeat: RegionBroadcastHeartbeat,
+                             to candidates: [(group: String, url: URL)]) {
+    for candidate in candidates {
+      RegionCaptureChannel(directory: candidate.url).writeHeartbeat(heartbeat)
+    }
   }
   #if canImport(Darwin)
   // Resolved once per process: entitlements cannot change while running,

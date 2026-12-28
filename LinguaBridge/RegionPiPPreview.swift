@@ -172,7 +172,22 @@ struct RegionPiPPlaybackTracker: Equatable {
   func diagnosticText() -> String {
     let now = Date().timeIntervalSince1970
     guard let snap = channel.latest(for: config, now: now) else {
-      return broadcastState() == .running ? "广播已启动，未收到帧" : "未收到广播帧"
+      // Extension heartbeat is written to every usable candidate group at
+      // broadcast start, so its absence/presence splits "extension never
+      // started or no group writable" from "started but stuck at stage X".
+      if let beat = channel.readHeartbeat() {
+        if beat.time >= config.armedAt - 5 {
+          let detail = beat.detail.isEmpty ? "" : "：\(beat.detail)"
+          return "扩展心跳·\(beat.stage)（组\(beat.shortGroup)）\(detail)"
+        }
+        return "扩展心跳是上次的，本次未启动（组\(beat.shortGroup)）"
+      }
+      let hostGroup = RegionCaptureChannel.resolvedSharedGroup()
+        .map { RegionBroadcastHeartbeat(time: now, stage: "", bundleID: nil,
+          selectedGroup: $0, configID: nil, detail: "").shortGroup } ?? "无"
+      return broadcastState() == .running
+        ? "广播已启动，未收到帧"
+        : "未收到广播帧，扩展未写心跳（主App组\(hostGroup)）"
     }
     let frames = snap.frameSequence.map { "帧\($0) " } ?? ""
     switch snap.state {

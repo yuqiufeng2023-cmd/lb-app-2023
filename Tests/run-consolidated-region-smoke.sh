@@ -46,7 +46,8 @@ assert 'priorChannel.publishTerminal(for: priorSession' in handler
 assert handler.index('endSession()',handler.index('private func terminateSession')) < handler.index('priorChannel.publishTerminal')
 assert view.count('channel.arm(config, requireAbsent: true)')==2
 assert '返回屏幕翻译页仍可使用截图区域翻译' in view
-assert all('RegionCaptureChannel.sharedContainer' in src for src in (handler,view))
+assert 'RegionCaptureChannel.resolvedForBroadcast' in handler and 'RegionCaptureChannel.sharedContainer' in view
+assert 'heartbeat("扩展已启动")' in handler
 channel=Path('LinguaBridge/RegionCaptureChannel.swift').read_text()
 assert 'while lifecycleOrder.first != ticket { admission.wait() }' in channel
 assert 'lifecycleOrder.removeFirst()' in channel and 'admission.broadcast()' in channel

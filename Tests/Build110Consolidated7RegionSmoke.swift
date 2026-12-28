@@ -200,6 +200,32 @@ import Glibc
       == RegionCaptureChannel.candidateGroups(configured: nil, bundleID: "app.potato3375.rain5483.BroadcastOCR"))
     precondition(RegionCaptureChannel.candidateGroups(configured: nil, bundleID: "app.potato3375.rain5483").suffix(5)
       == RegionCaptureChannel.resignAuthorizedGroups)
+    // Broadcast selection prefers the candidate holding the armed config
+    // over the first writable one, and the start heartbeat lands in every
+    // usable candidate so the host can read the extension's stage.
+    do {
+      let first = folder.appendingPathComponent("hb-first", isDirectory: true)
+      let armedFolder = folder.appendingPathComponent("hb-armed", isDirectory: true)
+      try fm.createDirectory(at: first, withIntermediateDirectories: true)
+      try fm.createDirectory(at: armedFolder, withIntermediateDirectories: true)
+      let armedConfig = configuration(100)
+      try RegionCaptureChannel(directory: armedFolder).arm(armedConfig)
+      let lookup: (String) -> URL? = {
+        $0 == "group.df7cc2efaab1310e.1" ? first
+          : $0 == "group.df7cc2efaab1310e.2" ? armedFolder : nil
+      }
+      let resolved = RegionCaptureChannel.resolvedForBroadcast(
+        configured: RegionCaptureChannel.defaultGroup,
+        bundleID: "com.linguabridge.ai.interpreter.BroadcastOCR", now: 110, lookup: lookup)
+      precondition(resolved.selected?.group == "group.df7cc2efaab1310e.2")
+      precondition(resolved.candidates.count == 2)
+      let beat = RegionBroadcastHeartbeat(time: 110, stage: "扩展已启动",
+        bundleID: "com.linguabridge.ai.interpreter.BroadcastOCR",
+        selectedGroup: resolved.selected?.group, configID: armedConfig.id, detail: "")
+      RegionCaptureChannel.writeHeartbeat(beat, to: resolved.candidates)
+      precondition(RegionCaptureChannel(directory: first).readHeartbeat() == beat)
+      precondition(RegionCaptureChannel(directory: armedFolder).readHeartbeat()?.shortGroup == ".2")
+    }
     // Distinct processes race to arm. Only one may win.
     for _ in 0..<12 {
       let a = configuration(), b = configuration()

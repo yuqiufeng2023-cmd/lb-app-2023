@@ -38,6 +38,10 @@ enum RegionCrossAppSupportText {
   }
 }
 
+// preferredExtension is derived as <host bundle ID>.BroadcastOCR at both
+// call sites. Verified against re-signed IPAs: normal 全能签 keeps
+// com.linguabridge.ai.interpreter[.BroadcastOCR]; 证书ID signing rewrites
+// both to app.potato3375.rain5483[.BroadcastOCR]. Derivation holds either way.
 struct RegionSystemPicker: UIViewRepresentable {
   let extensionID: String
   func makeUIView(context: Context) -> RPSystemBroadcastPickerView {

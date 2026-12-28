@@ -409,7 +409,7 @@ class WiringTests(unittest.TestCase):
             ent.append(plistlib.loads((root/name/'RegionCapture.entitlements').read_bytes())['com.apple.security.application-groups'])
             info=plistlib.loads((root/name/'Info.plist').read_bytes()); versions.append((info['CFBundleVersion'],info['CFBundleShortVersionString']))
         self.assertEqual(ent,[['$(REGION_CAPTURE_GROUP)']]*2)
-        self.assertEqual(versions,[('120','0.9.21')]*2)
+        self.assertEqual(versions,[('121','0.9.22')]*2)
         app_ent=plistlib.loads((root/'LinguaBridge/RegionCapture.entitlements').read_bytes())
         self.assertEqual(app_ent['keychain-access-groups'],['$(AppIdentifierPrefix)com.linguabridge.ai.interpreter','$(AppIdentifierPrefix)com.linguabridge.ai.interpreter.shared'])
         kb_ent=plistlib.loads((root/'KeyboardExtension/KeyboardExtension.entitlements').read_bytes())
@@ -417,7 +417,7 @@ class WiringTests(unittest.TestCase):
         for rel in ['LinguaBridge/RegionCaptureChannel.swift','KeyboardExtension/KeyboardCore.swift','LinguaBridge/LocalLLM.swift']:
             self.assertIn('group.df7cc2efaab1310e.',(root/rel).read_text(),rel)
         kb_info=plistlib.loads((root/'KeyboardExtension/Info.plist').read_bytes())
-        self.assertEqual((kb_info['CFBundleVersion'],kb_info['CFBundleShortVersionString']),('120','0.9.21'))
+        self.assertEqual((kb_info['CFBundleVersion'],kb_info['CFBundleShortVersionString']),('121','0.9.22'))
         self.assertEqual(kb_info['NSExtension']['NSExtensionPointIdentifier'],'com.apple.keyboard-service')
     def test_regression_plan_preserves_history(self):
         previous=json.loads((root/'Tests/stage13f-regression-plan.json').read_text())

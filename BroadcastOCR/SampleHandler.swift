@@ -32,6 +32,22 @@ final class SampleHandler: RPBroadcastSampleHandler {
   private var pauseState = RegionBroadcastPauseState()
   private var ended = false
   private var authorization: RegionBroadcastAuthorizationLease?
+  // Diagnostic heartbeat targets: every usable candidate container, so the
+  // host can read our stage even if it resolved a different group than us.
+  private var heartbeatCandidates: [(group: String, url: URL)] = []
+  private var selectedGroup: String?
+  private var sawFirstFrame = false
+  private var lastPublishHeartbeat: TimeInterval = 0
+  private func heartbeat(_ stage: String, detail: String = "", everywhere: Bool = true) {
+    let value = RegionBroadcastHeartbeat(time: Date().timeIntervalSince1970, stage: stage,
+      bundleID: Bundle.main.bundleIdentifier, selectedGroup: selectedGroup,
+      configID: session?.id, detail: detail)
+    if everywhere {
+      RegionCaptureChannel.writeHeartbeat(value, to: heartbeatCandidates)
+    } else {
+      channel?.writeHeartbeat(value)
+    }
+  }
   override func broadcastStarted(withSetupInfo setupInfo: [String : NSObject]?) {
     let failure = callbacks.lifecycle { () -> String? in
       startSession(); return takeFailure()
@@ -41,24 +57,38 @@ final class SampleHandler: RPBroadcastSampleHandler {
   private func startSession() {
     guard !started, !ended else { return }
     started = true
-    guard let folder = RegionCaptureChannel.sharedContainer() else {
+    // First action: heartbeat into every usable candidate container, then
+    // prefer the container holding the host-armed config over first
+    // writable, so a group-resolution divergence cannot strand us.
+    let configured = Bundle.main.object(forInfoDictionaryKey: "RegionCaptureGroup") as? String
+    let resolved = RegionCaptureChannel.resolvedForBroadcast(configured: configured,
+      now: Date().timeIntervalSince1970, lookup: {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+      })
+    heartbeatCandidates = resolved.candidates
+    selectedGroup = resolved.selected?.group
+    heartbeat("扩展已启动")
+    guard let folder = resolved.selected?.url else {
       finish("共享容器不可用，请检查 App Group 签名"); return
     }
     let channel = RegionCaptureChannel(directory: folder)
-    guard let config = channel.config(), config.canStart(at: Date().timeIntervalSince1970) else {
-      finish("请先在区域翻译中准备识别框，再开始系统广播"); return
+    guard let config = channel.config() else {
+      heartbeat("无已准备配置"); finish("请先在区域翻译中准备识别框，再开始系统广播"); return
+    }
+    guard config.canStart(at: Date().timeIntervalSince1970) else {
+      heartbeat("配置已过期"); finish("准备已超过两分钟，请停止系统广播并重新准备"); return
     }
     switch channel.claimResult(config, now: Date().timeIntervalSince1970, lockWait: 0.5) {
     case .claimed: break
-    case .alreadyClaimed: finish("采集会话已被领取，请停止系统广播并重新准备"); return
-    case .invalid: finish("采集会话已失效，请停止系统广播并重新准备"); return
-    case .timedOut: finish("共享字幕通道暂时被占用，请停止系统广播后重试"); return
-    case .failed: finish("共享字幕通道领取失败，请检查共享容器并重新准备"); return
+    case .alreadyClaimed: heartbeat("会话已被领取"); finish("采集会话已被领取，请停止系统广播并重新准备"); return
+    case .invalid: heartbeat("会话已失效"); finish("采集会话已失效，请停止系统广播并重新准备"); return
+    case .timedOut: heartbeat("通道被占用"); finish("共享字幕通道暂时被占用，请停止系统广播后重试"); return
+    case .failed: heartbeat("领取失败"); finish("共享字幕通道领取失败，请检查共享容器并重新准备"); return
     }
     self.channel = channel; session = config
     guard let authorization = RegionBroadcastAuthorizationLease(config: config,
       wall: Date().timeIntervalSince1970, uptime: ProcessInfo.processInfo.systemUptime) else {
-      finish("采集授权已到期，请重新准备系统广播"); return
+      heartbeat("授权已到期"); finish("采集授权已到期，请重新准备系统广播"); return
     }
     self.authorization = authorization
     resetObservations(); frameGate.reset(); frameQueue.reset(); frameSequence = 0; mailboxContention.reset(); pendingPausedPublication.clear()
@@ -72,11 +102,14 @@ final class SampleHandler: RPBroadcastSampleHandler {
       return try? probe.supportedRecognitionLanguages()
     }
     if config.performsOCR && languagePlan == nil {
+      heartbeat("识别语言不支持")
       finish("本机文字识别不支持所选原文语言，请重新准备并选择其他语言或自动识别")
       return
     }
+    sawFirstFrame = false; lastPublishHeartbeat = 0
     publish(.running, lockWait: 0.5)
     syncBroadcastStatus(.running, lockWait: 0.5)
+    if !ended { heartbeat("广播运行中，等待首帧") }
   }
   // P2-E: mirror ReplayKit lifecycle into the App Group broadcast-status
   // mailbox so the host can sync its UI on its next poll. Best effort only:
@@ -144,6 +177,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
     guard authorization?.validate(wall: Date().timeIntervalSince1970, uptime: now,
       video: !pauseState.paused) == true else {
       finish("采集长时间无视频回调或时钟异常，请重新准备系统广播"); return
+    }
+    if !sawFirstFrame {
+      sawFirstFrame = true
+      heartbeat("已收到首帧")
     }
     if pauseState.paused && pendingPausedPublication.pending {
       guard validateSession() else { return }
@@ -380,6 +417,14 @@ final class SampleHandler: RPBroadcastSampleHandler {
         return
       }
       mailboxContention.reset(); pendingPausedPublication.clear()
+      // Throttled proof that frames are reaching the mailbox, so the host
+      // can tell publish-side from read-side failure. Selected container
+      // only; the start/failure heartbeats already cover every candidate.
+      let tick = ProcessInfo.processInfo.systemUptime
+      if state == .running, tick - lastPublishHeartbeat >= 2 {
+        lastPublishHeartbeat = tick
+        heartbeat("帧已发布\(frameSequence)", everywhere: false)
+      }
     } catch RegionMailboxLockError.timedOut {
       // Do not advance cached OCR observations for an unpublished frame.
       // Drop it and retry with fresh evidence; a long stall still terminates.
@@ -393,6 +438,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
   }
   private func finish(_ message: String) {
     guard callbacks.frameIsCurrent, !ended else { return }
+    // Record why before teardown: finishBroadcastWithError's alert is easy
+    // to miss, and the host diagnostic can then show the exact reason.
+    heartbeat("已停止", detail: message)
     let terminalPublished = terminateSession()
     pendingFailure = terminalPublished ? message : message + "；终态未能同步，宿主将按帧新鲜度停止显示"
   }
