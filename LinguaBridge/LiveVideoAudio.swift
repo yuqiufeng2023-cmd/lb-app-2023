@@ -82,10 +82,12 @@ enum MediaFileTypes {
   }
 }
 
-// Recognition-engine picker for the media page. There is deliberately no
-// "跟随全局/自动" entry: the unselected state shows 请选择 and cannot start
-// a job (the legacy empty selection, which resolved to the global engine,
-// is displayed as 请选择 and treated as unselected).
+// Translation-engine picker for the media page (this picks who translates
+// the recognized text; speech recognition -- Apple 离线 / WhisperKit -- is
+// chosen in 音视频设置 and summarized by MediaEngineSummaryRows below).
+// There is deliberately no "跟随全局/自动" entry: the unselected state shows
+// 请选择 and cannot start a job (the legacy empty selection, which resolved
+// to the global engine, is displayed as 请选择 and treated as unselected).
 @MainActor struct MediaEnginePicker: View {
   static let unselectedID = "media-engine-unselected"
   // One engine choice for the whole 音视频 page (audio, video and the
@@ -102,12 +104,15 @@ enum MediaFileTypes {
   }
   let providers: [Provider]
   @Binding var selection: String
+  // Observed so the local-AI entry always names the currently selected
+  // downloaded tier (e.g. Qwen 2.5 1.5B) instead of a generic label.
+  @ObservedObject private var localLLM = LocalLLMManager.shared
   static func isUnselected(_ selection: String) -> Bool {
     selection.isEmpty || selection == unselectedID
   }
   var body: some View {
     let selectionBinding = $selection
-    Picker("识别引擎", selection: Binding(
+    Picker("翻译引擎", selection: Binding(
       get: {
         if Self.isUnselected(selection) { return Self.unselectedID }
         // A stored copy of the free engine (selected by provider ID
@@ -122,7 +127,10 @@ enum MediaFileTypes {
       Text("请选择").tag(Self.unselectedID)
       Text("Apple 离线翻译").tag(FeatureTranslationEngine.appleID)
       Text("苹果AI（免费·端侧）").tag(FeatureTranslationEngine.appleFoundationModelsID)
-      Text("本地AI模型（免费·端侧）").tag(FeatureTranslationEngine.localLLMID)
+      Text(LocalLLMModel.available.isEmpty
+             ? "本地AI模型（免费·端侧）"
+             : "本地AI模型 · \(localLLM.selected.name)（免费·端侧）")
+        .tag(FeatureTranslationEngine.localLLMID)
       ForEach(providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) {
         Text("\($0.name) · \($0.model)").tag($0.id.uuidString)
       }
@@ -133,6 +141,80 @@ enum MediaFileTypes {
         Text("已选引擎不可用，请重新选择").tag(selection)
       }
     }
+  }
+}
+
+// Read-only summary under the 翻译引擎 picker on the 音视频 home page:
+// which recognizer is active (Apple 离线 or the selected Whisper tier,
+// downloaded or not) and which local-AI translation model is selected.
+// Tapping either row opens 音视频设置, where both are changed/downloaded.
+// This keeps 识别 (Whisper) and 翻译 (local AI / cloud) visibly separate.
+@MainActor struct MediaEngineSummaryRows: View {
+  let onTap: () -> Void
+  @AppStorage(MediaSpeechEngine.storageKey) private var speechEngine = MediaSpeechEngine.apple
+  @ObservedObject private var whisper = WhisperModelManager.shared
+  @ObservedObject private var localLLM = LocalLLMManager.shared
+  private var recognitionText: String {
+    if speechEngine == .whisperKit {
+      return "识别：\(whisper.selected.name)（\(whisper.isDownloaded ? "已下载 · 已选用" : "未下载")）· 点此更换"
+    }
+    if whisper.isDownloaded {
+      return "识别：Apple 离线（\(whisper.selected.name) 已下载 · 已选用档位，未启用）· 点此更换"
+    }
+    return "识别：Apple 离线（系统内置）· 点此更换"
+  }
+  private var localModelText: String {
+    guard !LocalLLMModel.available.isEmpty else {
+      return "本地AI翻译模型：本机不支持 · 点此查看"
+    }
+    return "本地AI翻译模型：\(localLLM.selected.name)（\(localLLM.isDownloadedSelected ? "已下载 · 已选用" : "未下载")）· 点此更换"
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      summaryRow(recognitionText)
+      summaryRow(localModelText)
+    }
+  }
+  private func summaryRow(_ text: String) -> some View {
+    Button(action: onTap) {
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
+        Text(text).multilineTextAlignment(.leading)
+        Spacer(minLength: 0)
+        Image(systemName: "chevron.right").font(.caption2)
+      }.font(.caption).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }.buttonStyle(.plain)
+  }
+}
+
+// Cloud consent remembered per engine: once the user flips the
+// "允许发送识别文字至所选服务商" switch for a provider+model+address,
+// that exact engine stays consented across pages/launches until the
+// switch is turned off. A different provider, model or address is a
+// different fingerprint and needs its own explicit consent; consent is
+// never manufactured for an engine the user has not approved.
+@MainActor enum MediaCloudConsentStore {
+  private static let key = "mediaCloudConsentEnginesV1"
+  static func fingerprint(_ engine: FeatureTranslationEngine?) -> String? {
+    guard let engine, case .cloud(let provider) = engine, !engine.isOnDevice else { return nil }
+    return [provider.id.uuidString, provider.model,
+            TranslationAPI.credentialScope(provider) ?? "",
+            provider.mode.rawValue].joined(separator: "|")
+  }
+  static func isConsented(_ engine: FeatureTranslationEngine?) -> Bool {
+    guard let fingerprint = fingerprint(engine) else { return false }
+    return (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(fingerprint)
+  }
+  static func setConsented(_ consented: Bool, for engine: FeatureTranslationEngine?) {
+    guard let fingerprint = fingerprint(engine) else { return }
+    var stored = UserDefaults.standard.stringArray(forKey: key) ?? []
+    if consented {
+      if !stored.contains(fingerprint) { stored.append(fingerprint) }
+    } else {
+      stored.removeAll { $0 == fingerprint }
+    }
+    UserDefaults.standard.set(stored, forKey: key)
   }
 }
 
@@ -1318,14 +1400,38 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.scenePhase) private var phase
   private let kind: LiveMediaKind
+  // File already chosen on the 音视频 home page: entering with it opens
+  // straight into playback (auto-starting when requested) instead of
+  // asking the user to pick the same file/language/engine again. The
+  // home page's language and on-device-speech choices are inherited;
+  // the translation engine is already shared via MediaEnginePicker.
+  private let initialFile: URL?
+  private let autoStart: Bool
+  private var inherited: Bool { initialFile != nil }
   @StateObject private var job: LiveVideoAudioJob
   @AppStorage private var fromID: String
   @AppStorage private var toID: String
   @AppStorage private var engineID: String
   @AppStorage private var localSpeech: Bool
-  init(kind: LiveMediaKind = .video) {
+  init(kind: LiveMediaKind = .video, initialFile: URL? = nil,
+       inheritedFromID: String? = nil, inheritedToID: String? = nil,
+       inheritedLocalSpeech: Bool? = nil, autoStart: Bool = false) {
     self.kind = kind
+    self.initialFile = initialFile
+    self.autoStart = autoStart
     _job = StateObject(wrappedValue: LiveVideoAudioJob(kind: kind))
+    // Seed this page's stored choices from the home page so every
+    // existing code path (identification, start, settings) sees the
+    // inherited values without a second set of controls.
+    if let inheritedFromID {
+      UserDefaults.standard.set(inheritedFromID, forKey: kind.settingKey("From"))
+    }
+    if let inheritedToID {
+      UserDefaults.standard.set(inheritedToID, forKey: kind.settingKey("To"))
+    }
+    if let inheritedLocalSpeech {
+      UserDefaults.standard.set(inheritedLocalSpeech, forKey: kind.settingKey("LocalSpeech"))
+    }
     _fromID = AppStorage(wrappedValue: "it-IT", kind.settingKey("From"))
     _toID = AppStorage(wrappedValue: "zh-CN", kind.settingKey("To"))
     _engineID = AppStorage(wrappedValue: MediaEnginePicker.migratedSelection, MediaEnginePicker.sharedKey)
@@ -1333,6 +1439,9 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
   }
   @State private var consent = false
   @State private var consentedEngine: FeatureTranslationEngine?
+  @State private var autoStartPending = false
+  @State private var autoStartConsumed = false
+  @State private var autoStartTask: Task<Void, Never>?
   @State private var importing = false
   @State private var language = MediaSubtitleLanguage.translation
   @State private var showPacks = false
@@ -1391,7 +1500,9 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
           translationControls
           runControls
           transcriptControls
-          bottomRow
+          // Inherited playback keeps only player/subtitle controls;
+          // settings and region video move into the file-row menu.
+          if !inherited { bottomRow }
         }.padding()
       }.navigationBarTitleDisplayMode(.inline)
   }
@@ -1441,14 +1552,15 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
   }
   private var mediaConfiguration: some View {
     mediaPresentation
-        .onChange(of: engineID) { _, _ in consent = false; consentedEngine = nil; job.invalidateConfiguration(); confirmUncaptioned = false }
-        .onChange(of: resolvedEngine) { _, _ in consent = false; consentedEngine = nil; job.invalidateConfiguration(); confirmUncaptioned = false }
+        .onChange(of: engineID) { _, _ in restoreConsent(); job.invalidateConfiguration(); confirmUncaptioned = false; scheduleAutoStart() }
+        .onChange(of: resolvedEngine) { _, _ in restoreConsent(); job.invalidateConfiguration(); confirmUncaptioned = false }
         .onChange(of: fromID) { _, value in
           if value != job.autoLanguageID { languageManuallyChosen = true }
           job.invalidateConfiguration(); confirmUncaptioned = false
         }
         .onChange(of: toID) { _, _ in job.invalidateConfiguration(); confirmUncaptioned = false }
         .onChange(of: localSpeech) { _, _ in job.invalidateConfiguration(); confirmUncaptioned = false }
+        .onChange(of: consent) { _, _ in scheduleAutoStart() }
         .onChange(of: language) { _, value in captionBox.language = value }
         .onChange(of: job.fileName) { _, name in
           // Identify the source language once per opened file.
@@ -1459,7 +1571,10 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
           job.identifyLanguage(preferred: [fromID, toID], onDevice: localSpeech)
         }
         .onChange(of: job.autoLanguageID) { _, autoID in
-          guard let autoID, !languageManuallyChosen, autoID != toID else { return }
+          // Inherited playback uses the home page's language (already
+          // auto-identified there); a late identification here must not
+          // change it mid-playback and stop the run.
+          guard !inherited, let autoID, !languageManuallyChosen, autoID != toID else { return }
           fromID = autoID
         }
         .onChange(of: phase) { _, value in if value != .active && (job.running || job.opening) { job.noteScenePause(); job.stop() } }
@@ -1486,11 +1601,52 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
             job.handleRouteChange(oldDeviceUnavailable: [.oldDeviceUnavailable, .noSuitableRouteForCategory].contains(reason))
           }
         }
+        .onAppear {
+          restoreConsent()
+          if let initialFile, job.player == nil, !job.opening, job.fileName.isEmpty {
+            job.open(initialFile)
+          }
+          // Once only: returning from fullscreen/settings must never
+          // restart playback the user has paused.
+          if autoStart, initialFile != nil, !autoStartConsumed {
+            autoStartConsumed = true; autoStartPending = true; scheduleAutoStart()
+          }
+        }
         // Presenting the landscape fullScreenCover must never tear the
         // player down; only a real disappearance closes the job.
-        .onDisappear { if !showFullscreen { piPController?.stop(); piPController = nil; job.close() } }
+        .onDisappear {
+          if !showFullscreen {
+            autoStartTask?.cancel(); autoStartTask = nil; autoStartPending = false
+            piPController?.stop(); piPController = nil; job.close()
+          }
+        }
   }
   @ViewBuilder private var fileControls: some View {
+          if inherited {
+            // The file came from the home page; no re-picking. Changing
+            // file / settings / region video stays reachable via menu.
+            HStack(spacing: 8) {
+              Image(systemName: kind == .video ? "film.fill" : "waveform")
+                .foregroundStyle(.secondary)
+              Text(job.fileName.isEmpty ? (initialFile?.lastPathComponent ?? "") : job.fileName)
+                .font(.subheadline).lineLimit(2).textSelection(.enabled)
+              Spacer(minLength: 0)
+              Menu {
+                Button { presentPicker() } label: {
+                  Label(kind == .video ? "换一个视频文件" : "换一个音频文件", systemImage: "folder")
+                }
+                Button { showMediaSettings = true } label: {
+                  Label("音视频设置", systemImage: "gearshape")
+                }
+                Button { showRegionVideo = true } label: {
+                  Label("本机视频区域翻译", systemImage: "play.rectangle")
+                }
+              } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+              }.accessibilityLabel("更多")
+            }
+            if job.opening { ProgressView(); Button("取消导入") { job.close() } }
+          } else {
           // Always selectable: picking a new file clears the old job and
           // starts fresh, even if the previous task is stuck.
           Button { presentPicker() } label: {
@@ -1501,6 +1657,7 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
           }.buttonStyle(.borderedProminent)
             .disabled(exportingTranscript)
           if job.opening { ProgressView(); Button("取消导入") { job.close() } }
+          }
   }
   // Bottom row: 本机视频区域翻译 + 音视频设置 (gear), one line.
   private var bottomRow: some View {
@@ -1519,7 +1676,7 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
   }
   @ViewBuilder private var playbackControls: some View {
           if let player = job.player {
-            Text(job.fileName).font(.caption).textSelection(.enabled)
+            if !inherited { Text(job.fileName).font(.caption).textSelection(.enabled) }
             if kind == .video {
               // One sentence at a time, never accumulated: either overlaid
               // on the picture or in a box below it (tap to switch).
@@ -1585,12 +1742,56 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
   @ViewBuilder private var transcriptControls: some View {
           if kind == .audio ? job.player != nil : (!job.transcript.isEmpty || job.transcript.full) { transcriptPanel }
   }
+  // Cloud-consent switch shared by both modes; flipping it is the only
+  // way consent is granted/revoked, and the choice is remembered for
+  // this exact engine (see MediaCloudConsentStore).
+  private var cloudConsentToggle: some View {
+    Toggle("允许发送识别文字至所选云端服务商（可能计费）", isOn: Binding<Bool>(
+      get: { consent && consentedEngine == resolvedEngine && resolvedEngine != nil },
+      set: { allowed in
+        consent = allowed && resolvedEngine != nil
+        consentedEngine = consent ? resolvedEngine : nil
+        MediaCloudConsentStore.setConsented(consent, for: resolvedEngine)
+      }))
+  }
+  private func restoreConsent() {
+    if MediaCloudConsentStore.isConsented(resolvedEngine) {
+      consent = true; consentedEngine = resolvedEngine
+    } else {
+      consent = false; consentedEngine = nil
+    }
+  }
   @ViewBuilder private var translationControls: some View {
+          if inherited {
+            // Inherited from the home page: read-only summary instead of
+            // repeating the file/language/engine pickers. Only controls
+            // that block starting (no engine chosen yet, cloud consent
+            // not yet given for this engine) appear here.
+            VStack(alignment: .leading, spacing: 6) {
+              if MediaEnginePicker.isUnselected(engineID) {
+                MediaEnginePicker(providers: store.providers, selection: $engineID)
+                Text("请选择翻译引擎，选好后自动开始播放。").font(.caption).foregroundStyle(.secondary)
+              } else {
+                Text("翻译引擎：\(resolvedEngine?.displayName ?? "已选引擎不可用") · \(source.name) → \(target.name)")
+                  .font(.caption).foregroundStyle(.secondary)
+              }
+              MediaEngineSummaryRows { showMediaSettings = true }
+              if resolvedEngine?.isOnDevice == true {
+                Label("仅设备端语音识别", systemImage: "lock.shield").font(.caption)
+              }
+              if engineID == FeatureTranslationEngine.appleID {
+                Button("检查 / 下载 Apple 语言包") { showPacks = true }
+              } else if !MediaEnginePicker.isUnselected(engineID), resolvedEngine?.isOnDevice != true {
+                cloudConsentToggle
+              }
+            }.disabled(job.running || job.opening)
+          } else {
           Group {
             // Engine first; there is no automatic/global option.
             MediaEnginePicker(providers: store.providers, selection: $engineID)
+            MediaEngineSummaryRows { showMediaSettings = true }
             if MediaEnginePicker.isUnselected(engineID) {
-              Text("请选择识别引擎后再开始。").font(.caption).foregroundStyle(.secondary)
+              Text("请选择翻译引擎后再开始。").font(.caption).foregroundStyle(.secondary)
             }
             Picker("原始语音", selection: $fromID) { ForEach(Language.all.filter { $0.id != toID }) { Text($0.name).tag($0.id) } }
             if job.identifyingLanguage {
@@ -1607,11 +1808,10 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
             if engineID == FeatureTranslationEngine.appleID {
               Button("检查 / 下载 Apple 语言包") { showPacks = true }
             } else if !MediaEnginePicker.isUnselected(engineID), resolvedEngine?.isOnDevice != true {
-              Toggle("允许发送识别文字至所选云端服务商（可能计费）", isOn: Binding<Bool>(get: { consent && consentedEngine == resolvedEngine && resolvedEngine != nil }, set: { allowed in
-                consent = allowed && resolvedEngine != nil; consentedEngine = consent ? resolvedEngine : nil
-              }))
+              cloudConsentToggle
             }
           }.disabled(job.running || job.opening)
+          }
   }
   @ViewBuilder private var runControls: some View {
           if job.running { Button("暂停", role: .destructive) { job.pauseByUser() } }
@@ -1698,9 +1898,36 @@ private final class MediaPiPPausedSnapshot: @unchecked Sendable {
       job.report("无法保存 \(subtitleFormat.label) 字幕：时间段重叠或时间轴无效，请改选 TXT 保存全部记录。")
     }
   }
+  // Auto-start after entering with an already-chosen file: wait for the
+  // file to open and for any paused batch job on the home page to release
+  // the shared worker gate, then start once. If the engine is unchosen
+  // or cloud consent is still missing, stay pending -- choosing the
+  // engine / flipping consent re-schedules via onChange. Any other
+  // failure (missing key, unreadable file) stops instead of retrying.
+  private func scheduleAutoStart() {
+    guard autoStartPending, autoStartTask == nil else { return }
+    autoStartTask = Task { [self] in
+      defer { autoStartTask = nil }
+      let deadline = ContinuousClock.now.advanced(by: .seconds(120))
+      while autoStartPending, !Task.isCancelled, ContinuousClock.now < deadline {
+        if job.running { autoStartPending = false; return }
+        if job.player != nil, !job.opening, !job.draining, phase == .active {
+          if MediaEnginePicker.isUnselected(engineID) { return }
+          if let engine = resolvedEngine, !engine.isOnDevice,
+             !(consent && consentedEngine == engine) { return }
+          start()
+          if job.running { autoStartPending = false; return }
+          // Only the shared-gate wait is retryable; other errors are
+          // shown on the page for the user to fix, then 开始 retries.
+          if !job.error.contains("其他音视频任务") { autoStartPending = false; return }
+        }
+        try? await Task.sleep(for: .milliseconds(500))
+      }
+    }
+  }
   private func start(skipFirst: Bool = false) {
     guard phase == .active, !exportingTranscript else { return }
-    guard !MediaEnginePicker.isUnselected(engineID) else { job.report("请选择识别引擎"); return }
+    guard !MediaEnginePicker.isUnselected(engineID) else { job.report("请选择翻译引擎"); return }
     do {
       let selection = engineID
       let engine = try FeatureTranslationEngine.resolve(selection, providers: store.providers, current: store.current)

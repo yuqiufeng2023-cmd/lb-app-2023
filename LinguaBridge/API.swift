@@ -4018,6 +4018,62 @@ enum AppleAIFallbackPolicy {
     isAppleAI && !modelAvailable
   }
 }
+// The one global default translation engine, chosen in 设置 → 翻译引擎.
+// Stored in the same vocabulary as per-page selections (appleID /
+// localLLMID / appleFoundationModelsID / provider UUID); empty means the
+// user never set a default, so pages keep the legacy behaviour of
+// following the store's active provider. A page whose own selection is
+// empty ("跟随默认") resolves through this value; a page with an explicit
+// selection keeps it until the user switches that page back to following.
+enum DefaultTranslationEngine {
+  static let storageKey = "defaultEngineV1"
+  static var stored: String {
+    UserDefaults.standard.string(forKey: storageKey) ?? ""
+  }
+  // Views pass their @AppStorage value so a default change re-renders
+  // them; logic-only callers omit it and read the stored value directly.
+  static func isAppleOffline(storedValue: String? = nil) -> Bool {
+    (storedValue ?? stored) == FeatureTranslationEngine.appleID
+  }
+  // The default as a provider, when it is one. Apple offline has no
+  // provider; an unset/deleted default returns nil and callers fall back
+  // to the legacy active provider only for display, never for sending.
+  static func provider(providers: [Provider], storedValue: String? = nil) -> Provider? {
+    switch storedValue ?? stored {
+    case FeatureTranslationEngine.localLLMID:
+      return providers.first { $0.isLocalLLM } ?? Provider.localLLMPreset
+    case FeatureTranslationEngine.appleFoundationModelsID:
+      return providers.first { $0.isAppleFoundationModels }
+        ?? Provider.appleFoundationModelsPreset
+    case let value:
+      guard let id = UUID(uuidString: value) else { return nil }
+      return providers.first { $0.id == id }
+    }
+  }
+  static func displayName(providers: [Provider], current: Provider,
+                          legacyAppleOffline: Bool = false,
+                          storedValue: String? = nil) -> String {
+    let value = storedValue ?? stored
+    if isAppleOffline(storedValue: value) { return "Apple 离线翻译" }
+    if let provider = provider(providers: providers, storedValue: value) {
+      return "\(provider.name) · \(provider.model.isEmpty ? "未设置模型" : provider.model)"
+    }
+    if !value.isEmpty { return "默认引擎不可用，请在设置里重新选择" }
+    if legacyAppleOffline { return "Apple 离线翻译" }
+    return "\(current.name) · \(current.model.isEmpty ? "未设置模型" : current.model)"
+  }
+  static func shortName(providers: [Provider], current: Provider,
+                        legacyAppleOffline: Bool = false,
+                        storedValue: String? = nil) -> String {
+    let value = storedValue ?? stored
+    if isAppleOffline(storedValue: value) || (value.isEmpty && legacyAppleOffline) {
+      return "Apple 离线"
+    }
+    if let provider = provider(providers: providers, storedValue: value) { return provider.name }
+    if !value.isEmpty { return "默认不可用" }
+    return current.name
+  }
+}
 enum FeatureTranslationEngine: Equatable {
   static let appleID = "apple-offline"
   // Selection value for the free on-device engine; resolves to the frozen
@@ -4042,6 +4098,16 @@ enum FeatureTranslationEngine: Equatable {
       return .cloud(provider)
     }
     if selection == currentID {
+      // "跟随默认": an explicitly chosen default engine wins over whichever
+      // provider a pinned page last restored into the store. A deleted
+      // default fails closed instead of silently using another paid API.
+      let fallback = DefaultTranslationEngine.stored
+      if !fallback.isEmpty {
+        do { return try resolve(fallback, providers: providers, current: current) }
+        catch {
+          throw AppError(message: "默认翻译引擎不可用，请在设置里重新选择默认引擎；不会自动切换服务商")
+        }
+      }
       guard let configured = providers.first(where: { $0.id == current.id }), configured == current else { throw AppError(message: "全局翻译配置已变化，请重新选择") }
       if configured.appleAIUnavailable { return .apple }
       return .cloud(configured)

@@ -1081,22 +1081,29 @@ private struct RegionPiPStyleControls: View {
   var probeConfig: RegionCaptureConfig? = nil
   var probeChannel: RegionCaptureChannel? = nil
   let dynamicCloud: RegionDynamicCloudAuthorization?
+  // Region-translation direct start: prepare + start PiP automatically
+  // so the only tap left on this page is the system broadcast button
+  // (RPSystemBroadcastPickerView cannot be triggered programmatically).
+  var autoStartPiP = false
   let cloudStillAuthorized: @MainActor @Sendable () -> Bool
   let captureStopped: () -> Bool
   // Reports the real PiP playback lifecycle to the host cross-app status.
   var onPlaybackChange: ((RegionPiPPlaybackTracker) -> Void)? = nil
   init(caption: RegionPiPCaption? = nil, probeConfig: RegionCaptureConfig? = nil,
-       probeChannel: RegionCaptureChannel? = nil, dynamicCloud: RegionDynamicCloudAuthorization? = nil, cloudStillAuthorized: @escaping @MainActor @Sendable () -> Bool = { false }, captureStopped: @escaping () -> Bool, onPlaybackChange: ((RegionPiPPlaybackTracker) -> Void)? = nil) {
+       probeChannel: RegionCaptureChannel? = nil, dynamicCloud: RegionDynamicCloudAuthorization? = nil, autoStartPiP: Bool = false, cloudStillAuthorized: @escaping @MainActor @Sendable () -> Bool = { false }, captureStopped: @escaping () -> Bool, onPlaybackChange: ((RegionPiPPlaybackTracker) -> Void)? = nil) {
     self.caption = caption; self.probeConfig = probeConfig
-    self.probeChannel = probeChannel; self.dynamicCloud = dynamicCloud; self.cloudStillAuthorized = cloudStillAuthorized; self.captureStopped = captureStopped; self.onPlaybackChange = onPlaybackChange
+    self.probeChannel = probeChannel; self.dynamicCloud = dynamicCloud; self.autoStartPiP = autoStartPiP; self.cloudStillAuthorized = cloudStillAuthorized; self.captureStopped = captureStopped; self.onPlaybackChange = onPlaybackChange
   }
+  private var directStart: Bool { autoStartPiP && probeConfig?.isAppleDynamicDiagnostic == true }
   var body: some View {
     NavigationStack { previewLifecycle }
       .onChange(of: model.playbackTracker) { _, tracker in onPlaybackChange?(tracker) }
   }
   private var previewForm: some View {
     Form {
-      previewStyleSection
+      // Direct start: subtitle style lives folded on the region page;
+      // this page is just the broadcast button plus status/diagnostics.
+      if !directStart { previewStyleSection }
       previewExperimentSection
     }
   }
@@ -1106,9 +1113,15 @@ private struct RegionPiPStyleControls: View {
   private var previewExperimentSection: some View {
     Section {
       previewSurface
-      previewProbeDescription
-      previewPlaybackControls
-      previewBroadcastControls
+      if directStart {
+        previewBroadcastControls
+        previewPlaybackControls
+        DisclosureGroup("说明") { previewProbeDescription }
+      } else {
+        previewProbeDescription
+        previewPlaybackControls
+        previewBroadcastControls
+      }
       previewStatusControls
     } header: {
       Text(probeConfig?.isAppleDynamicDiagnostic == true ? "跨应用区域翻译（画中画字幕）" : "画中画字幕")
@@ -1132,16 +1145,24 @@ private struct RegionPiPStyleControls: View {
   }
   @ViewBuilder private var previewPlaybackControls: some View {
     Text("状态：\(model.captionState.label)").font(.caption)
-    if model.captionState == .notStarted {
-      Text("点“开始”后按提示授权系统广播，再切到其他 App，译文字幕会以画中画小窗显示；点“结束”停止字幕，并请在控制中心停止系统广播。").font(.caption)
+    if directStart {
+      if model.captionState == .ended {
+        Text("画中画未能启动或已结束：点右上角“完成”返回，再点“开始区域翻译”重试。").font(.caption)
+      } else if !model.active {
+        Text("正在自动准备画中画，准备好后点上方大按钮授权系统广播。").font(.caption)
+      }
+    } else {
+      if model.captionState == .notStarted {
+        Text("点“开始”后按提示授权系统广播，再切到其他 App，译文字幕会以画中画小窗显示；点“结束”停止字幕，并请在控制中心停止系统广播。").font(.caption)
+      }
+      // 开始 covers the two system steps: prepare (audio session + readiness)
+      // then start once the system reports PiP possible.
+      Button(model.prepared ? "开始画中画字幕" : "开始（先准备画中画）") {
+        if model.prepared { model.start(foreground: phase == .active) } else { model.prepare() }
+      }.disabled(model.retiring || model.active || model.starting || (model.prepared && !model.possible) || (!model.prepared && !model.canPrepare) || model.captionState == .ended)
+      Button("暂停") { model.pausePlayback() }.disabled(!model.active || !model.isPlaying)
+      Button("继续") { model.resumePlayback() }.disabled(!model.active || model.isPlaying)
     }
-    // 开始 covers the two system steps: prepare (audio session + readiness)
-    // then start once the system reports PiP possible.
-    Button(model.prepared ? "开始画中画字幕" : "开始（先准备画中画）") {
-      if model.prepared { model.start(foreground: phase == .active) } else { model.prepare() }
-    }.disabled(model.retiring || model.active || model.starting || (model.prepared && !model.possible) || (!model.prepared && !model.canPrepare) || model.captionState == .ended)
-    Button("暂停") { model.pausePlayback() }.disabled(!model.active || !model.isPlaying)
-    Button("继续") { model.resumePlayback() }.disabled(!model.active || model.isPlaying)
     Button("结束", role: .destructive) { model.stop(); dismiss() }.disabled(model.retiring || (!model.prepared && !model.starting && !model.active))
   }
   private var broadcastAuthorizationLabel: String {
@@ -1160,20 +1181,28 @@ private struct RegionPiPStyleControls: View {
       RegionSystemPicker(extensionID: bundle + ".BroadcastOCR")
       HStack {
         VStack(alignment: .leading, spacing: 2) {
-          Text("第 2 步：点这里授权系统广播").font(.headline)
+          Text(directStart ? "点这里开始共享" : "第 2 步：点这里授权系统广播")
+            .font(directStart ? .title3.bold() : .headline)
           Text(broadcastAuthorizationLabel + "，在系统弹窗里选本 App 并点开始广播，然后再切到其他 App")
             .font(.caption).foregroundStyle(.secondary)
         }
         Spacer()
-        Image(systemName: "record.circle").font(.title2).foregroundStyle(.red)
+        Image(systemName: "record.circle").font(.title).foregroundStyle(.red)
       }.allowsHitTesting(false)
-    }.frame(minHeight: 64)
+    }.frame(minHeight: directStart ? 88 : 64)
   }
   @ViewBuilder private var previewBroadcastControls: some View {
     if probeConfig != nil {
       if model.active, let bundle = Bundle.main.bundleIdentifier {
         broadcastPickerRow(bundle: bundle)
+      } else if directStart && model.captionState != .ended {
+        // Same big-button slot while PiP auto-prepares, so the page
+        // layout does not jump when the real picker row appears.
+        HStack { ProgressView(); Text("正在准备画中画…").font(.headline) }
+          .frame(minHeight: 88)
       }
+      // Diagnostic line (frame count / extension heartbeat): keep
+      // visible while region translation is not yet device-verified.
       Text(model.probeStatus).font(.caption)
       if !cleanupError.isEmpty { Text(cleanupError).font(.caption).foregroundStyle(.red) }
       Text("若画中画启动后无法点击系统按钮，可尝试控制中心长按屏幕录制并选择本 App 的广播扩展。结束后请在控制中心确认广播已停止。若画中画计时冻结，说明刷新未持续；这不是后台翻译成功证明。").font(.caption)
@@ -1207,8 +1236,22 @@ private struct RegionPiPStyleControls: View {
       .navigationTitle(probeConfig?.isAppleDynamicDiagnostic == true ? "跨应用区域翻译（画中画字幕）" : "画中画字幕")
       .toolbar { previewToolbar }
       .task(id: phase) {
+        var autoTicks = 0
         while !Task.isCancelled {
           model.tick(foreground: phase == .active)
+          // Direct start: prepare PiP as soon as the surface attaches
+          // (throttled retry while another task holds the audio gate),
+          // then start it the moment the system reports PiP possible.
+          // The broadcast picker itself still needs the user's tap.
+          if directStart, phase == .active, model.captionState != .ended,
+             !model.active, !model.starting {
+            autoTicks += 1
+            if !model.prepared, model.canPrepare, autoTicks == 1 || autoTicks % 4 == 0 {
+              model.prepare()
+            } else if model.prepared, model.possible {
+              model.start(foreground: true)
+            }
+          }
           do { try await Task.sleep(nanoseconds: 500_000_000) } catch { break }
         }
       }

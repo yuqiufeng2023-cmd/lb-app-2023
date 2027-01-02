@@ -231,7 +231,14 @@ struct WhisperModelTier: Identifiable, Equatable {
     Picker("识别引擎", selection: $engine) {
       ForEach(MediaSpeechEngine.allCases) { Text($0.label).tag($0) }
     }
-    if engine == .whisperKit {
+    // The tier list stays visible even while Apple 离线 is the active
+    // recognizer, so a downloaded/selected Whisper tier (and its
+    // 已选用 state) can always be found here.
+    Text(engine == .whisperKit
+           ? "当前识别：\(manager.selected.name)（\(manager.isDownloaded ? "已下载 · 已选用" : "未下载")）"
+           : "当前识别：Apple 离线（\(manager.selected.name) \(manager.isDownloaded ? "已下载 · 已选用档位" : "未下载")，切换上方为 WhisperKit 后生效）")
+      .font(.footnote).foregroundStyle(.secondary)
+    Group {
       ForEach(WhisperModelTier.available) { tier in
         VStack(alignment: .leading, spacing: 4) {
           HStack {

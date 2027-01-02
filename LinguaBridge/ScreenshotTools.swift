@@ -492,7 +492,9 @@ enum PhotoLanguagePolicy {
   private var photoProvider: Provider {
     if let id = UUID(uuidString: photoEngineID),
        let provider = store.providers.first(where: { $0.id == id }) { return provider }
-    return store.current
+    // Unpinned follows the global default provider (Apple-offline default
+    // keeps the current provider; the local-first toggle covers offline).
+    return DefaultTranslationEngine.provider(providers: store.providers) ?? store.current
   }
   private func translationContext(positioned: Bool) -> ScreenshotRequestContext {
     .init(snapshot: .init(input: source, sourceID: from.id, targetID: to.id), provider: photoProvider,
@@ -682,6 +684,10 @@ enum PhotoLanguagePolicy {
               Button { showHistory = true } label: { Label("历史记录", systemImage: "clock") }
               Button { showSettings = true } label: { Label("设置", systemImage: "gearshape") }
               Menu {
+                Button { photoEngineID = "" } label: {
+                  Label("跟随默认引擎（\(DefaultTranslationEngine.shortName(providers: store.providers, current: store.current))）",
+                        systemImage: photoEngineID.isEmpty ? "checkmark.circle.fill" : "arrow.uturn.backward.circle")
+                }
                 // Apple AI appears once, separately from Apple offline
                 // (the local-first toggle below); the provider list excludes
                 // the Apple AI preset so it is never duplicated.
@@ -1273,18 +1279,34 @@ private struct ShortcutShareSheet: UIViewControllerRepresentable {
 }
 
 struct ShortcutInstallButton: View {
+  // iOS gives no API to query the Shortcuts library, so "installed" can
+  // only be inferred from evidence: a shortcut screenshot actually
+  // arrived in the automatic inbox. With that evidence the install entry
+  // shrinks to a status line plus a small repair link; without it the
+  // install button stays (it may already be installed but unused since).
+  var installedEvidence = false
   @State private var shareFile: URL?
   @State private var failed = false
   @State private var showManual = false
   @Environment(\.openURL) private var openURL
+  private func install() {
+    if let file = ShortcutInstall.preparedShareFile() { shareFile = file }
+    else if let link = ShortcutInstall.icloudShareURL { openURL(link) }
+    else { failed = true; showManual = true }
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Button {
-        if let file = ShortcutInstall.preparedShareFile() { shareFile = file }
-        else if let link = ShortcutInstall.icloudShareURL { openURL(link) }
-        else { failed = true; showManual = true }
-      } label: { Label("安装快捷指令", systemImage: "bolt.fill") }
-      if ShortcutInstall.signedFileURL == nil && ShortcutInstall.icloudShareURL == nil || failed {
+      if installedEvidence && !failed {
+        Label("快捷指令已安装（已收到过截屏）", systemImage: "checkmark.circle.fill")
+          .foregroundStyle(.green)
+        Button("重新安装 / 修复快捷指令") { install() }
+          .font(.caption).foregroundStyle(.secondary)
+      } else {
+        Button { install() } label: { Label("安装快捷指令", systemImage: "bolt.fill") }
+      }
+      if installedEvidence && !failed {
+        EmptyView()
+      } else if ShortcutInstall.signedFileURL == nil && ShortcutInstall.icloudShareURL == nil || failed {
         Text("手动添加（二选一）：①「快捷指令」新建→「截屏」→搜「自动翻译整屏截图」（本 App 显示名为「AI 随身翻译」，搜 LinguaBridge 可能搜不到）；②搜不到就用备用：截屏→「拷贝到剪贴板」→「打开 URL」填 linguabridge://screenshot?clipboard=1。")
           .font(.caption).foregroundStyle(.secondary)
       } else {
@@ -1543,21 +1565,27 @@ struct ExportedScreenshot: Transferable {
 }
 
 
-// Per-page independent engine picker: no "follow global" row, Apple AI
-// appears exactly once and separately from Apple offline, and the provider
-// list excludes the Apple AI preset so it is never duplicated.
+// Per-page engine picker: the first row follows the global default
+// engine (empty selection); picking anything else pins this page only,
+// and picking the first row again returns to following. Apple AI appears
+// exactly once and separately from Apple offline, and the provider list
+// excludes the Apple AI / local presets so they are never duplicated.
 @MainActor struct IndependentEnginePicker: View {
   let providers: [Provider]
+  var defaultName = ""
   @Binding var selection: String
   var body: some View {
-    Picker("翻译引擎", selection: $selection) {
+    Picker("引擎", selection: $selection) {
+      Text(defaultName.isEmpty ? "跟随默认引擎" : "\(defaultName)（跟随默认）")
+        .tag(FeatureTranslationEngine.currentID)
       Text("Apple 离线翻译").tag(FeatureTranslationEngine.appleID)
       Text("苹果AI（免费·端侧）").tag(FeatureTranslationEngine.appleFoundationModelsID)
       Text("本地AI模型（免费·端侧）").tag(FeatureTranslationEngine.localLLMID)
       ForEach(providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) {
         Text("\($0.name) · \($0.model)").tag($0.id.uuidString)
       }
-      if selection != FeatureTranslationEngine.appleID,
+      if selection != FeatureTranslationEngine.currentID,
+         selection != FeatureTranslationEngine.appleID,
          selection != FeatureTranslationEngine.appleFoundationModelsID,
          selection != FeatureTranslationEngine.localLLMID,
          !providers.contains(where: { $0.id.uuidString == selection && !$0.isAppleFoundationModels && !$0.isLocalLLM }) {
@@ -1595,11 +1623,24 @@ struct ExportedScreenshot: Transferable {
     var icon: String { switch self { case .photo: return "camera.fill"; case .region: return "crop"; case .screen: return "iphone"; case .file: return "doc.text" } }
   }
   @State private var page: Page?
+  // Remember the last used mode: entering the region tab goes straight
+  // to that mode page; switching lives in the top-left menu instead of
+  // a mode list the user must tap through every time.
+  @AppStorage("regionTabLastPageV122") private var lastPageRaw = Page.region.rawValue
+  @State private var subtitleStyleExpanded = false
+  // Set once a shortcut screenshot actually arrives (see receive());
+  // the only reliable "shortcut installed" evidence iOS allows.
+  @AppStorage("shortcutSeenWorkingV122") private var shortcutSeenWorking = false
+  private var lastPage: Page {
+    let restored = Page(rawValue: lastPageRaw) ?? .region
+    return restored == .photo ? .region : restored
+  }
   @EnvironmentObject private var store: Store
   @Environment(\.dismiss) private var dismiss
   @Environment(\.scenePhase) private var phase
   @StateObject private var appleTranslator = AppleFeatureTranslator()
   @AppStorage("regionEngineV110") private var regionEngine = ""
+  @AppStorage(DefaultTranslationEngine.storageKey) private var defaultEngineID = ""
   @AppStorage("fullScreenEngineV110") private var fullEngine = ""
   @AppStorage("shortcutEngineV110") private var shortcutEngine = ""
   @State private var showPacks = false
@@ -1724,6 +1765,7 @@ struct ExportedScreenshot: Transferable {
   private func openPage(_ choice: Page) {
     normalizeIndependentEngines()
     page = choice
+    if choice != .photo { lastPageRaw = choice.rawValue }
     switch choice {
     case .photo: break
     case .region: mode = .region
@@ -1737,17 +1779,21 @@ struct ExportedScreenshot: Transferable {
     case .file: break
     }
   }
-  // Snapshot any legacy "follow global" (empty) or duplicated Apple AI
-  // provider selection into this page's own independent selection.
+  // Keep "跟随默认" (empty) and the fixed on-device selections as they
+  // are; only fold a duplicated Apple AI / local provider UUID into its
+  // fixed selection value, and repair a deleted provider by falling
+  // back to following the default instead of pinning a stale engine.
   private func normalizedEngine(_ selection: String) -> String {
-    if selection == FeatureTranslationEngine.appleID
+    if selection == FeatureTranslationEngine.currentID
+        || selection == FeatureTranslationEngine.appleID
+        || selection == FeatureTranslationEngine.localLLMID
         || selection == FeatureTranslationEngine.appleFoundationModelsID { return selection }
     if let provider = store.providers.first(where: { $0.id.uuidString == selection }) {
-      return provider.isAppleFoundationModels
-        ? FeatureTranslationEngine.appleFoundationModelsID : selection
+      if provider.isAppleFoundationModels { return FeatureTranslationEngine.appleFoundationModelsID }
+      if provider.isLocalLLM { return FeatureTranslationEngine.localLLMID }
+      return selection
     }
-    return store.current.isAppleFoundationModels
-      ? FeatureTranslationEngine.appleFoundationModelsID : store.current.id.uuidString
+    return FeatureTranslationEngine.currentID
   }
   private func normalizeIndependentEngines() {
     regionEngine = normalizedEngine(regionEngine)
@@ -1755,27 +1801,27 @@ struct ExportedScreenshot: Transferable {
     shortcutEngine = normalizedEngine(shortcutEngine)
     fileEngine = normalizedEngine(fileEngine)
   }
-  @ViewBuilder private var modeSelection: some View {
-    List {
-      Section {
-        ForEach([Page.region, Page.screen, Page.file]) { choice in
-          Button { openPage(choice) } label: {
-            HStack(spacing: 14) {
-              Image(systemName: choice.icon).font(.title)
-                .frame(width: 52, height: 52)
-                .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
-              VStack(alignment: .leading, spacing: 3) {
-                Text(choice.title).font(.title3).fontWeight(.semibold).foregroundStyle(.primary)
-                Text(choice.subtitle).font(.subheadline).foregroundStyle(.secondary)
-              }
-              Spacer()
-              Image(systemName: "chevron.right").foregroundStyle(.secondary)
-            }.padding(.vertical, 6)
-          }
+  // Top-left mode switcher replacing the old mode list page: the tab
+  // opens straight into the last used mode, and the other modes are one
+  // menu tap away. Switching cancels running work first, exactly like
+  // the old back-to-modes button did, so no task is stranded.
+  private func switchMode(_ choice: Page) {
+    guard page != choice else { return }
+    if fileTask != nil { cancelFileTranslation() }
+    if busy { cancel() }
+    openPage(choice)
+  }
+  private var modeMenu: some View {
+    Menu {
+      ForEach([Page.region, Page.screen, Page.file]) { choice in
+        Button { switchMode(choice) } label: {
+          if page == choice { Label(choice.title, systemImage: "checkmark") }
+          else { Label(choice.title, systemImage: choice.icon) }
         }
-      } footer: {
-        Text("先选模式，进入后在各页选择语言、翻译引擎和选项，再启动。")
       }
+    } label: {
+      Label(page?.title ?? lastPage.title, systemImage: "chevron.down")
+        .font(.headline)
     }
   }
   @ViewBuilder private var languageEngineSection: some View {
@@ -1791,7 +1837,9 @@ struct ExportedScreenshot: Transferable {
       Picker("目标语言", selection: activeTargetSelection) {
         ForEach(Language.all.filter { $0.id != activeFromID }) { Text($0.name).tag($0.id) }
       }.disabled(busy || fileTask != nil)
-      IndependentEnginePicker(providers: store.providers, selection: activeEngineSelection)
+      IndependentEnginePicker(providers: store.providers,
+        defaultName: DefaultTranslationEngine.shortName(providers: store.providers, current: store.current, storedValue: defaultEngineID),
+        selection: activeEngineSelection)
         .disabled(busy || fileTask != nil)
       if activeEngineSelection.wrappedValue == FeatureTranslationEngine.appleID {
         Text("Apple 离线翻译：自动检测原文语言后使用已下载语言包，不会自动切换云端。").font(.caption).foregroundStyle(.secondary)
@@ -1808,8 +1856,8 @@ struct ExportedScreenshot: Transferable {
     Group {
       if page == .photo {
         ScreenshotView(local: photoLocal, remote: photoRemote, embedded: true,
-                       onBack: { page = nil },
-                       onExitHome: { page = nil; if let onExitHome { onExitHome() } else { dismiss() } })
+                       onBack: { openPage(lastPage) },
+                       onExitHome: { openPage(lastPage); if let onExitHome { onExitHome() } else { dismiss() } })
           .environmentObject(store)
       } else {
         screenBody
@@ -1823,9 +1871,8 @@ struct ExportedScreenshot: Transferable {
   private var screenBody: some View {
     NavigationStack {
       Group {
-        if page == nil {
-          modeSelection
-        } else {
+        // page is nil only until onAppear restores the last mode.
+        if page == nil { ProgressView() } else {
       Form {
         languageEngineSection
         if page == .region {
@@ -1872,7 +1919,10 @@ struct ExportedScreenshot: Transferable {
             if busy { ProgressView(cancelling ? "正在取消并等待任务退出…" : status); Button("取消", role: .destructive) { cancel() }.disabled(cancelling) }
             if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
           }
-          Section("字幕设置") {
+          Section {
+            // Sliders folded away by default: the region page's main
+            // job is picking the area and tapping 开始.
+            DisclosureGroup("字幕样式", isExpanded: $subtitleStyleExpanded) {
             GeometryReader { geo in
               ZStack(alignment: .bottom) {
                 RoundedRectangle(cornerRadius: 12).fill(Color.gray.opacity(0.18))
@@ -1898,6 +1948,7 @@ struct ExportedScreenshot: Transferable {
             }
             Text("字幕设置全部在此页调整并自动保存；系统画中画的实际大小和位置以真机为准。")
               .font(.caption).foregroundStyle(.secondary)
+            }
           }
         } else if page == .file {
           fileSection
@@ -1907,7 +1958,7 @@ struct ExportedScreenshot: Transferable {
         } else {
           Section("屏幕翻译") {
             Toggle("译文原位覆盖", isOn: $positioned).disabled(busy)
-            ShortcutInstallButton()
+            ShortcutInstallButton(installedEvidence: shortcutSeenWorking || pendingAutomatic != nil)
             Text("安装快捷指令后，在其他 App 里背部轻点两下（或运行快捷指令）即可截屏并跳回本 App 自动翻译，译文直接覆盖在原文字位置。")
               .font(.caption).foregroundStyle(.secondary)
             if pendingAutomatic != nil {
@@ -1949,7 +2000,7 @@ struct ExportedScreenshot: Transferable {
               : (activeToID == "zh-CN" ? "it-IT" : "zh-CN"),
             toID: activeToID).environmentObject(store)
         }
-        .navigationTitle(page == .file ? "" : (page?.title ?? "区域翻译")).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(page == .file ? "" : (page?.title ?? lastPage.title)).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
           if page == .file && fileTask != nil {
             HStack(spacing: 12) {
@@ -1968,24 +2019,15 @@ struct ExportedScreenshot: Transferable {
           }
         }
         .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            if page != nil {
-              Button {
-                // Never trap the user on a running file/screen task:
-                // back cancels the work first, then returns to modes.
-                if fileTask != nil { cancelFileTranslation() }
-                if busy { cancel() }
-                page = nil
-              } label: { Label("模式", systemImage: "chevron.left") }
-            }
-          }
+          ToolbarItem(placement: .cancellationAction) { modeMenu }
         }
-        .onAppear { inboxActive = true; normalizeIndependentEngines(); automaticAllowed = true; receive() }
+        .onAppear { inboxActive = true; normalizeIndependentEngines(); automaticAllowed = true; if page == nil { openPage(lastPage) }; receive() }
         .onChange(of: resetToken) { _, _ in
-          // Re-tapping the 区域翻译 tab returns to the mode home page.
+          // Re-tapping the 区域翻译 tab returns home: the last used
+          // mode page (the mode list now lives in the top-left menu).
           if fileTask != nil { cancelFileTranslation() }
           if busy { cancel() }
-          page = nil
+          openPage(lastPage)
         }
         .onReceive(NotificationCenter.default.publisher(for: ScreenshotInbox.notification).receive(on: DispatchQueue.main)) { _ in receive() }
         .onChange(of: photo) { _, item in
@@ -2024,7 +2066,7 @@ struct ExportedScreenshot: Transferable {
   }
   @ViewBuilder private var fileSection: some View {
     Section {
-      Text("支持 PDF、txt、md、docx、rtf：先提取可读文字，选好上方语言和引擎后点开始翻译。扫描版 PDF 等没有文字层的文件无法提取，会明确提示。")
+      Text("支持 PDF、txt、md、docx、rtf：选好文件后自动按上方语言和引擎翻译，不用再点开始。扫描版 PDF 等没有文字层的文件无法提取，会明确提示。")
         .font(.caption).foregroundStyle(.secondary)
       Button {
         DocumentPickerPresenter.present(types: [.item, .data, .content]) { importFile($0) }
@@ -2078,7 +2120,22 @@ struct ExportedScreenshot: Transferable {
         let text = try await FileTextExtractor.extract(url)
         guard fileOperation == id, !Task.isCancelled else { return }
         fileOriginal = text
-        fileStatus = "已提取 \(text.count) 字，确认语言和引擎后点开始文件翻译。"
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+          fileStatus = ""; fileError = "该文件没有可提取的文字，请换一个文件重试。"; return
+        }
+        // Auto-start with the language/engine already chosen above; no
+        // second confirmation tap. Release this task's slot first so
+        // translateFile's guard passes — its new operation id also
+        // keeps this task's defer from clearing the new task. If the
+        // engine/key is not ready, translateFile reports it and the
+        // 开始 button remains for retry after fixing settings.
+        if phase == .active && page == .file {
+          fileStatus = "已提取 \(text.count) 字，正在自动翻译…"
+          fileTask = nil
+          translateFile()
+        } else {
+          fileStatus = "已提取 \(text.count) 字，回到本页后点开始文件翻译。"
+        }
       } catch {
         guard fileOperation == id, !Task.isCancelled else { return }
         fileStatus = ""
@@ -2188,10 +2245,13 @@ struct ExportedScreenshot: Transferable {
     guard inboxReady else { return }
     do {
       guard let ticket = try ScreenshotInbox.peek(automatic: true) else { pendingAutomatic = nil; return }
+      // A shortcut screenshot arrived: the shortcut is installed and
+      // working, so the screen page can retire its install button.
+      shortcutSeenWorking = true
       guard forceNew || pendingAutomatic?.identity != ticket.identity else { return }
       // No allow-switch: a shortcut screenshot jumps back here and is
       // translated automatically with in-place overlay (source auto).
-      mode = .shortcut; page = .screen; positioned = true; automaticAllowed = true
+      mode = .shortcut; page = .screen; lastPageRaw = Page.screen.rawValue; positioned = true; automaticAllowed = true
       fullFromID = "auto"; shortcutFromID = "auto"
       pendingAutomatic = ticket
       if ScreenshotInbox.claimAutomaticAttempt(ticket) || forceNew {

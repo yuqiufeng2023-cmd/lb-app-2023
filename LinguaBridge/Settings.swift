@@ -65,7 +65,11 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
   private var safariEngineStatus = ""
   @AppStorage("safariEngineName", store: RegionCaptureChannel.sharedDefaults())
   private var safariEngineName = ""
-  @AppStorage("textPageEngineV1") private var textPageEngineID = ""
+  // The one global default engine (设置 → 翻译引擎). Pages without their
+  // own selection follow it; see DefaultTranslationEngine.
+  @AppStorage(DefaultTranslationEngine.storageKey) private var defaultEngineID = ""
+  @ObservedObject private var localLLMManager = LocalLLMManager.shared
+  @ObservedObject private var whisperManager = WhisperModelManager.shared
   var embedded = false
   init(fontSize: Binding<Double>, embedded: Bool = false) {
     _fontSize = fontSize
@@ -182,8 +186,11 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
       Section {
         NavigationLink { engineManagePage } label: {
           settingsRow(icon: "cpu", color: .indigo, title: "翻译引擎",
-                      subtitle: appleOffline ? "苹果翻译（离线语言包）"
-                        : "\(store.current.name) · \(store.current.model.isEmpty ? "未设置模型" : store.current.model)")
+                      subtitle: "默认：\(DefaultTranslationEngine.displayName(providers: store.providers, current: store.current, legacyAppleOffline: appleOffline, storedValue: defaultEngineID))")
+        }
+        NavigationLink { localModelPage } label: {
+          settingsRow(icon: "arrow.down.circle.fill", color: .teal, title: "本地模型",
+                      subtitle: "翻译 \(localLLMManager.selected.name) · 识别 \(whisperManager.selected.name)")
         }
         Button { showHistory = true } label: {
           settingsRow(icon: "clock.arrow.circlepath", color: .orange, title: "历史记录")
@@ -236,6 +243,21 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
       providerSection
     }.navigationTitle("翻译引擎").navigationBarTitleDisplayMode(.inline)
   }
+  // The single download/select entry for on-device models. It used to be
+  // buried inside 翻译偏好 (and duplicated in 音视频设置); the sections
+  // themselves are unchanged, only their home moved here.
+  private var localModelPage: some View {
+    Form {
+      Section("本地翻译模型（下载 / 选用）") {
+        LocalLLMSettingsSection()
+        Text("下载并选用后，在任一页的引擎菜单里选「本地AI模型」，或把默认引擎设为本地AI模型，即可离线翻译。")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      Section("本地识别模型 Whisper（下载 / 选用）") {
+        WhisperEngineSettingsSection()
+      }
+    }.navigationTitle("本地模型").navigationBarTitleDisplayMode(.inline)
+  }
   private func appearanceOption(value: String, title: String, icon: String) -> some View {
     Button { appearance = value } label: {
       HStack(spacing: 12) {
@@ -278,7 +300,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
       }
       Section("插件翻译引擎（可单独选）") {
         Picker("引擎", selection: $safariProviderID) {
-          Text("跟随主引擎（\(store.current.name)）").tag("")
+          Text("跟随默认引擎（\(DefaultTranslationEngine.shortName(providers: store.providers, current: store.current, legacyAppleOffline: appleOffline, storedValue: defaultEngineID))）").tag("")
           ForEach(store.providers) { provider in
             Text("\(provider.name) · \(provider.model.isEmpty ? "未设置模型" : provider.model)")
               .tag(provider.id.uuidString)
@@ -306,7 +328,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
     switch safariEngineStatus {
     case "ready": return "插件引擎已同步：\(safariEngineName.isEmpty ? "已就绪" : safariEngineName)，Safari 里可直接翻译。"
     case "missingKey": return "插件引擎还没同步成功：所选引擎可能没填 API Key，或重签后共享钥匙串不可用。请在「翻译引擎」确认 Key 后回到本页。"
-    case "appleOffline": return "主引擎当前是 Apple 离线，插件不能用离线引擎；请在上方给插件单独选一个云端引擎。"
+    case "appleOffline": return "默认引擎当前是 Apple 离线，插件不能用离线引擎；请在上方给插件单独选一个云端引擎。"
     default: return "打开本页会自动把引擎同步给插件；同步后 Safari 弹窗会显示引擎名。"
     }
   }
@@ -361,23 +383,46 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
     }.navigationTitle("声音").navigationBarTitleDisplayMode(.inline)
       .onDisappear { speech.stopPlayback() }
   }
+  // Whether this row is the global default. Before the user ever sets a
+  // default (empty storage) the legacy main engine counts as the default,
+  // so the checkmark matches what following pages actually use.
+  private var defaultIsAppleOffline: Bool {
+    defaultEngineID == FeatureTranslationEngine.appleID
+      || (defaultEngineID.isEmpty && appleOffline)
+  }
+  private func defaultIsProvider(_ provider: Provider) -> Bool {
+    if defaultEngineID.isEmpty { return !appleOffline && store.current.id == provider.id }
+    return defaultEngineID == provider.id.uuidString
+  }
+  private func setDefaultAppleOffline() {
+    defaultEngineID = FeatureTranslationEngine.appleID
+    appleOffline = true
+    store.syncKeyboardSharedConfig()
+  }
+  private func setDefaultProvider(_ provider: Provider) {
+    defaultEngineID = provider.id.uuidString
+    appleOffline = false
+    // Keep the store's active provider in step so legacy follow-default
+    // paths (keyboard, plugin) publish the same engine. Pages pinned to
+    // their own engine keep their selection and restore it on entry.
+    store.active = provider.id
+  }
   private var providerSection: some View {
-    Section("当前引擎与账号") {
-      Text("点选引擎设为当前；点右侧按钮管理该引擎的 API Key、账号与接口。").font(.caption).foregroundStyle(.secondary)
+    Section("默认翻译引擎") {
+      Text("点选设为默认引擎：未单独选引擎的页面（翻译 / 同传 / 区域 / 屏幕 / 文件 / 插件）都跟随它；已单独选过的页面保持自己的选择，可在该页切回「跟随默认」。点右侧按钮管理该引擎的 API Key、账号与接口。")
+        .font(.caption).foregroundStyle(.secondary)
       ForEach(store.modelMigrationNotices, id: \.self) { notice in
         Text(notice).font(.caption).foregroundStyle(.orange)
       }
       if store.providers.contains(where: { $0.isOfficialDeepSeekChat }) {
         Text("官方 DeepSeek 的旧模型别名会迁移为 deepseek-flash。Pro 等未退役的模型保持原样；请核对模型与费用。").font(.caption).foregroundStyle(.secondary)
       }
-      // 苹果翻译: selecting it is the only route to the language-pack
-      // download (no standalone 离线语言包 entry on the settings home).
+      // 苹果翻译: selecting it as default is the route to the
+      // language-pack download (no standalone 离线语言包 entry).
       HStack {
-        Button {
-          textPageEngineID = "apple"; appleOffline = true
-        } label: {
+        Button { setDefaultAppleOffline() } label: {
           HStack {
-            Image(systemName: appleOffline ? "checkmark.circle.fill" : "circle")
+            Image(systemName: defaultIsAppleOffline ? "checkmark.circle.fill" : "circle")
               .foregroundColor(.blue)
             VStack(alignment: .leading) {
               Text("苹果翻译").foregroundColor(.primary)
@@ -386,7 +431,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
           }
         }.buttonStyle(.borderless)
         Spacer()
-        if appleOffline {
+        if defaultIsAppleOffline {
           Button { showOfflinePacks = true } label: {
             Label("下载语言包", systemImage: "arrow.down.circle.fill")
           }.buttonStyle(.borderless)
@@ -394,12 +439,9 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
       }
       ForEach(store.providers) { p in
         HStack {
-          Button {
-            store.active = p.id
-            textPageEngineID = p.id.uuidString; appleOffline = false
-          } label: {
+          Button { setDefaultProvider(p) } label: {
             HStack {
-              Image(systemName: !appleOffline && store.current.id == p.id ? "checkmark.circle.fill" : "circle")
+              Image(systemName: defaultIsProvider(p) ? "checkmark.circle.fill" : "circle")
                 .foregroundColor(.blue)
               VStack(alignment: .leading) {
                 Text(p.name).foregroundColor(.primary)
@@ -416,70 +458,73 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
           }.buttonStyle(.borderless).accessibilityLabel("编辑\(p.name)")
         }
       }
-      // Free on-device engine; the preset has a frozen id, so never offer
-      // a second copy once any Apple Foundation Models provider exists.
-      if !store.providers.contains(where: { $0.isAppleFoundationModels || $0.id == Provider.appleFoundationModelsID }) {
-        Button { draft = ProviderDraft(provider: Provider.appleFoundationModelsPreset, original: nil) } label: {
-          Label("添加苹果AI（免费·端侧）", systemImage: "apple.logo")
-        }
-      }
       Text(AppleFoundationModelsEngine.availability.message)
         .font(.caption)
         .foregroundStyle(AppleFoundationModelsEngine.availability.isAvailable ? .green : .orange)
-      if !store.providers.contains(where: { $0.isLocalLLM }) {
-        Button { draft = ProviderDraft(provider: Provider.localLLMPreset, original: nil) } label: {
-          Label("添加本地AI模型（免费·端侧）", systemImage: "cpu")
+      // All "添加…" entries live in one menu instead of a wall of buttons.
+      // Free engines offered here stay exactly 微软 / Google / DeepL / 百度
+      // (plus the on-device 苹果AI / 本地AI); nothing else is restored.
+      Menu {
+        // Free on-device engine; the preset has a frozen id, so never offer
+        // a second copy once any Apple Foundation Models provider exists.
+        if !store.providers.contains(where: { $0.isAppleFoundationModels || $0.id == Provider.appleFoundationModelsID }) {
+          Button { draft = ProviderDraft(provider: Provider.appleFoundationModelsPreset, original: nil) } label: {
+            Label("苹果AI（免费·端侧）", systemImage: "apple.logo")
+          }
         }
-      }
-      if !store.providers.contains(where: { $0.mode == .microsoftTranslate }) {
-        Button { draft = ProviderDraft(provider: Provider.microsoftPreset, original: nil) } label: {
-          Label("添加微软翻译（免费额度·需Key）", systemImage: "plus.circle")
+        if !store.providers.contains(where: { $0.isLocalLLM }) {
+          Button { draft = ProviderDraft(provider: Provider.localLLMPreset, original: nil) } label: {
+            Label("本地AI模型（免费·端侧）", systemImage: "cpu")
+          }
         }
-      }
-      if !store.providers.contains(where: { $0.mode == .googleTranslate }) {
-        Button { draft = ProviderDraft(provider: Provider.googleTranslatePreset, original: nil) } label: {
-          Label("添加 Google 翻译（免费额度·需Key）", systemImage: "plus.circle")
+        if !store.providers.contains(where: { $0.mode == .microsoftTranslate }) {
+          Button { draft = ProviderDraft(provider: Provider.microsoftPreset, original: nil) } label: {
+            Label("微软翻译（免费额度·需Key）", systemImage: "plus.circle")
+          }
         }
-      }
-      if !store.providers.contains(where: { $0.mode == .deepL }) {
-        Button { draft = ProviderDraft(provider: Provider.deepLPreset, original: nil) } label: {
-          Label("添加 DeepL（免费额度·需Key）", systemImage: "plus.circle")
+        if !store.providers.contains(where: { $0.mode == .googleTranslate }) {
+          Button { draft = ProviderDraft(provider: Provider.googleTranslatePreset, original: nil) } label: {
+            Label("Google 翻译（免费额度·需Key）", systemImage: "plus.circle")
+          }
         }
-      }
-      if !store.providers.contains(where: { $0.mode == .baiduTranslate }) {
-        Button { draft = ProviderDraft(provider: Provider.baiduPreset, original: nil) } label: {
-          Label("添加百度翻译（免费额度·需Key）", systemImage: "plus.circle")
+        if !store.providers.contains(where: { $0.mode == .deepL }) {
+          Button { draft = ProviderDraft(provider: Provider.deepLPreset, original: nil) } label: {
+            Label("DeepL（免费额度·需Key）", systemImage: "plus.circle")
+          }
         }
-      }
-      if !store.providers.contains(where: { $0.mode == .claude }) {
+        if !store.providers.contains(where: { $0.mode == .baiduTranslate }) {
+          Button { draft = ProviderDraft(provider: Provider.baiduPreset, original: nil) } label: {
+            Label("百度翻译（免费额度·需Key）", systemImage: "plus.circle")
+          }
+        }
+        if !store.providers.contains(where: { $0.mode == .claude }) {
+          Button {
+            draft = ProviderDraft(provider: Provider.claudePreset, original: nil)
+          } label: {
+            Label("Claude 原生服务商", systemImage: "plus.circle")
+          }
+        }
         Button {
-          draft = ProviderDraft(provider: Provider.claudePreset, original: nil)
+          draft = ProviderDraft(provider: Provider.ollamaPreset, original: nil)
         } label: {
-          Label("添加 Claude 原生服务商", systemImage: "plus.circle")
+          Label("Ollama（本地）", systemImage: "desktopcomputer")
         }
-      }
-      Button {
-        draft = ProviderDraft(provider: Provider.ollamaPreset, original: nil)
+        Button {
+          draft = ProviderDraft(provider: Provider.lmStudioPreset, original: nil)
+        } label: {
+          Label("LM Studio（本地）", systemImage: "desktopcomputer")
+        }
+        Button {
+          draft = ProviderDraft(provider: Provider(name: "自定义", base: "https://", model: "", mode: .chat), original: nil)
+        } label: {
+          Label("自定义服务商", systemImage: "plus.circle")
+        }
       } label: {
-        Label("添加 Ollama（本地）", systemImage: "desktopcomputer")
-      }
-      Button {
-        draft = ProviderDraft(provider: Provider.lmStudioPreset, original: nil)
-      } label: {
-        Label("添加 LM Studio（本地）", systemImage: "desktopcomputer")
-      }
-      Button {
-        draft = ProviderDraft(provider: Provider(name: "自定义", base: "https://", model: "", mode: .chat), original: nil)
-      } label: {
-        Label("添加自定义服务商", systemImage: "plus.circle")
+        Label("添加引擎", systemImage: "plus.circle.fill")
       }
     }
   }
   @ViewBuilder private var preferenceSection: some View {
-    Section("本地AI模型") {
-      LocalLLMSettingsSection()
-      WhisperEngineSettingsSection()
-    }
     Section("翻译偏好") {
       Toggle("自动判断文字翻译方向", isOn: $autoTextDirection)
       Text("只用于文字和 OCR；语音识别仍使用所选麦克风语言。").font(.caption).foregroundColor(.secondary)
@@ -802,7 +847,7 @@ private func appVersionLabel(bundle: Bundle = .main) -> String {
             Text(status).font(.footnote).textSelection(.enabled)
               .foregroundStyle(statusIsError ? .red : .green)
           }
-          Text(isLocal ? "本地AI无需密钥：先在设置「本地AI模型」下载模型，再点测试连通验证端侧翻译。"
+          Text(isLocal ? "本地AI无需密钥：先在设置「本地模型」下载模型，再点测试连通验证端侧翻译。"
             : isApple ? "苹果AI端侧运行，无需密钥，点测试连通验证。"
             : "填好地址和密钥后先点「测试连通」；「获取模型列表」拉取该接口可用模型点选，拉取失败可手动填 Model ID。测试会发一条短翻译请求，可能产生极少量费用。")
             .font(.caption).foregroundColor(.secondary)

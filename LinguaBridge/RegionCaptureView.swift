@@ -128,6 +128,14 @@ private struct RegionCapturePollKey: Equatable {
   @State private var pendingCloudTicket: UUID?
   @State private var pipSelection: RegionPiPSelection?
   @State private var dynamicCloudProviderID = ""
+  // Remembered cloud consent, keyed by engine identity (provider +
+  // model + endpoint): the same engine never asks again, switching
+  // engine/model/endpoint asks once for the new one.
+  @AppStorage("regionCloudConsentEngineV122") private var cloudConsentEngine = ""
+  private func cloudConsentIdentity(_ provider: Provider) -> String {
+    "\(provider.id.uuidString)|\(provider.model)|\(provider.base)"
+  }
+  @State private var pipWasShown = false
   @State private var dynamicCloudPending: RegionDynamicCloudAuthorization?
   @State private var dynamicCloudConfirmation = false
   @State private var dynamicSource = RegionDynamicApplePair.Source.italian
@@ -197,22 +205,43 @@ private struct RegionCapturePollKey: Equatable {
   var body: some View {
     NavigationStack { captureLifecycle }
   }
-  // One clean start page: language/engine/subtitle settings live on the
-  // region page and are only summarised here, never duplicated.
+  // No summary page in the autoStart path (the only presentation):
+  // tapping 开始区域翻译 on the region page lands here only long
+  // enough to check packs / first-time cloud consent, then the PiP
+  // sheet opens with its single broadcast button. This page shows
+  // preparing / failed-retry / ended states, nothing to configure.
+  @State private var autoStartBegan = false
+  private var autoStartSettled: Bool {
+    autoStart && autoStartBegan && pipSelection == nil && dynamicPackRequest == nil && !dynamicCloudConfirmation
+  }
   private var captureForm: some View {
       Form {
         Section("区域翻译") {
-          LabeledContent("原文 → 译文", value: "\(regionLanguageName(sourceID)) → \(regionLanguageName(targetID))")
-          LabeledContent("翻译引擎", value: engineDescription)
-          Text("状态：\(crossAppState.label)").font(.caption)
-          Text("点开始后按提示授权系统广播（录屏），再切到其他 App，选定区域的译文会以画中画小窗显示。结束时点停止，并请在控制中心停止系统广播。")
-            .font(.caption).foregroundStyle(.secondary)
-          if dynamicPackRequest != nil {
-            HStack { ProgressView(); Text("正在检查语言包…").font(.caption) }
-            Button("取消语言包检查", role: .cancel) { cancelDynamicPackCheck() }
+          if autoStart && !autoStartSettled {
+            HStack { ProgressView(); Text(dynamicPackRequest != nil ? "正在检查语言包…" : "正在准备画中画字幕…") }
+            Text("准备好后点大按钮授权系统广播（录屏），再切到其他 App，译文以画中画小窗显示。")
+              .font(.caption).foregroundStyle(.secondary)
+            if dynamicPackRequest != nil {
+              Button("取消语言包检查", role: .cancel) { cancelDynamicPackCheck() }
+            }
+          } else if autoStartSettled && pipWasShown && error.isEmpty {
+            Text("区域翻译已结束")
+            Text("点下方开始可再次开始；结束广播请在控制中心确认已停止。")
+              .font(.caption).foregroundStyle(.secondary)
+          } else {
+            if !autoStart {
+              LabeledContent("原文 → 译文", value: "\(regionLanguageName(sourceID)) → \(regionLanguageName(targetID))")
+              LabeledContent("翻译引擎", value: engineDescription)
+              Text("状态：\(crossAppState.label)").font(.caption)
+            }
+            if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
+            else if !dynamicPackStatus.isEmpty { Text(dynamicPackStatus).font(.caption) }
+            else if autoStart { Text("未开始：点下方开始重试。").font(.caption).foregroundStyle(.secondary) }
+            if dynamicPackRequest != nil {
+              HStack { ProgressView(); Text("正在检查语言包…").font(.caption) }
+              Button("取消语言包检查", role: .cancel) { cancelDynamicPackCheck() }
+            }
           }
-          if !dynamicPackStatus.isEmpty { Text(dynamicPackStatus).font(.caption) }
-          if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
           if armed != nil || pipSelection != nil {
             Button("停止区域翻译", role: .destructive) { stop(); pipSelection = nil }
           }
@@ -225,33 +254,37 @@ private struct RegionCapturePollKey: Equatable {
             autoStarted = true
             // Let the sheet finish presenting before the PiP sheet /
             // confirmation dialog is requested.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { startDynamic() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { autoStartBegan = true; startDynamic() }
           }
         }
+        .onChange(of: pipSelection?.id) { _, id in if id != nil { pipWasShown = true } }
         .safeAreaInset(edge: .bottom) {
-          // Never grey-dead: tapping always either starts or explains why.
-          Button {
-            if armed != nil || pipSelection != nil { stop(); pipSelection = nil }
-            else { startDynamic() }
-          } label: {
-            Label(armed != nil || pipSelection != nil ? "停止区域翻译" : "开始区域翻译",
-                  systemImage: armed != nil || pipSelection != nil ? "stop.fill" : "crop")
-              .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
-          }.buttonStyle(.borderedProminent)
-            .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+          // Hidden while auto-start is preparing (nothing to tap yet);
+          // otherwise never grey-dead: tapping starts or explains why.
+          if !autoStart || autoStartSettled || armed != nil || pipSelection != nil {
+            Button {
+              if armed != nil || pipSelection != nil { stop(); pipSelection = nil }
+              else { autoStartBegan = true; startDynamic() }
+            } label: {
+              Label(armed != nil || pipSelection != nil ? "停止区域翻译" : "开始区域翻译",
+                    systemImage: armed != nil || pipSelection != nil ? "stop.fill" : "crop")
+                .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+            }.buttonStyle(.borderedProminent)
+              .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+          }
         }
         .confirmationDialog("允许本次画中画字幕向所选服务发送区域识别文字？", isPresented: $dynamicCloudConfirmation, titleVisibility: .visible, presenting: dynamicCloudPending) { ticket in
-          Button("允许本次云端字幕") { confirmDynamicCloud(ticket) }
+          Button("允许并记住此引擎") { confirmDynamicCloud(ticket) }
           Button("取消", role: .cancel) { dynamicCloudPending = nil }
         } message: { ticket in
-          Text("\(ticket.cloud.provider.name) · \(ticket.cloud.provider.model)\n发送 OCR 原文及翻译请求参数，不发送屏幕图片或音频，可能产生费用。")
+          Text("\(ticket.cloud.provider.name) · \(ticket.cloud.provider.model)\n发送 OCR 原文及翻译请求参数，不发送屏幕图片或音频，可能产生费用。记住后同一引擎不再询问，换引擎时再问。")
         }
   }
   // Direct start using the region page's language/engine: Apple offline
   // checks packs then arms broadcast+PiP; a cloud engine asks once for
   // consent, then arms. Unsupported combinations explain themselves.
   private func startDynamic() {
-    error = ""
+    error = ""; dynamicPackStatus = ""
     guard channel != nil else {
       error = "共享容器不可用：各候选组探测结果如下，跨应用广播无法启动。或改用屏幕翻译的快捷指令截屏翻译。\n" + RegionCaptureChannel.diagnosticsText(); return
     }
@@ -281,7 +314,7 @@ private struct RegionCapturePollKey: Equatable {
           case .caption(let caption): RegionPiPPreview(caption: caption, captureStopped: { channel?.configurationIsAbsent == true && RegionSceneCaptureStatus.permitsIndependentCapture }, onPlaybackChange: { pipPlayback = $0 })
           case .probe(let config, let cloud):
             if let channel {
-              RegionPiPPreview(probeConfig: config, probeChannel: channel, dynamicCloud: cloud, cloudStillAuthorized: {
+              RegionPiPPreview(probeConfig: config, probeChannel: channel, dynamicCloud: cloud, autoStartPiP: true, cloudStillAuthorized: {
                 dynamicAuthorizationCurrent(config, cloud: cloud)
               }, captureStopped: {
                 RegionPiPProbe.allows(expected: config, actual: channel.config()) &&
@@ -645,7 +678,7 @@ private struct RegionCapturePollKey: Equatable {
           Button("准备跨应用字幕（云端翻译）") { requestDynamicCloud() }
             .disabled(!canCheckDynamicPacks || dynamicPackRequest != nil || dynamicPair == nil || dynamicProvider == nil || dynamicCloudConfirmation)
             .confirmationDialog("允许本次画中画字幕向所选服务发送区域识别文字？", isPresented: $dynamicCloudConfirmation, titleVisibility: .visible, presenting: dynamicCloudPending) { ticket in
-              Button("允许本次云端字幕") { confirmDynamicCloud(ticket) }
+              Button("允许并记住此引擎") { confirmDynamicCloud(ticket) }
               Button("取消", role: .cancel) { dynamicCloudPending = nil }
             } message: { ticket in
               Text("\(ticket.cloud.provider.name) · \(ticket.cloud.provider.model)\n\(ticket.cloud.provider.base)\n\(RegionDynamicApplePair.resolve(source: ticket.sourceID, target: ticket.targetID)?.label ?? "无效语言组合")。发送 OCR 原文及翻译请求参数（可能包含匹配的术语设置），不发送屏幕图片或音频，可能产生费用；已发送请求无法撤回。不自动切换服务。同一连续采集内相同原文及译文最多缓存 5 分钟，仅内存；停止时清理。新翻译任务限速不代表费用上限。请勿识别隐私内容。")
@@ -968,8 +1001,15 @@ private struct RegionCapturePollKey: Equatable {
     }
     guard let provider = dynamicProvider, let key = currentKey(provider) else { error = "所选翻译引擎或密钥不可用，请重新选择引擎或检查密钥"; return }
     do {
-      dynamicCloudPending = try .init(sessionID: UUID(), sourceID: pair.source.rawValue, targetID: pair.target.rawValue, provider: provider, key: key)
-      dynamicCloudConfirmation = true
+      let ticket = try RegionDynamicCloudAuthorization(sessionID: UUID(), sourceID: pair.source.rawValue, targetID: pair.target.rawValue, provider: provider, key: key)
+      dynamicCloudPending = ticket
+      if cloudConsentEngine == cloudConsentIdentity(provider) {
+        // Same engine as last time: consent remembered, go straight to
+        // preparing PiP + broadcast instead of asking every time.
+        confirmDynamicCloud(ticket)
+      } else {
+        dynamicCloudConfirmation = true
+      }
     } catch { self.error = error.localizedDescription }
   }
   private func confirmDynamicCloud(_ ticket: RegionDynamicCloudAuthorization) {
@@ -980,6 +1020,7 @@ private struct RegionCapturePollKey: Equatable {
       ticket.matches(sessionID: ticket.sessionID, sourceID: pair.source.rawValue, targetID: pair.target.rawValue, provider: provider, key: key) else {
       error = "云端授权或语言配置已变化，请重新确认"; return
     }
+    cloudConsentEngine = cloudConsentIdentity(provider)
     prepareProbe(ocr: true, dynamicApple: pair, cloud: ticket)
   }
   private func prepareProbe(ocr: Bool = false, fixture: Bool = false, dynamicApple: RegionDynamicApplePair? = nil, cloud: RegionDynamicCloudAuthorization? = nil) {

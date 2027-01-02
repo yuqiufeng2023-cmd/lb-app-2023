@@ -1003,6 +1003,10 @@ enum MediaResumeOrchestrator {
   }
   var selectedName: String { file?.lastPathComponent ?? "未选择文件" }
   var hasFile: Bool { file != nil }
+  // The already-imported file, handed to 边播放边翻译 so it plays the
+  // same file instead of asking the user to pick it again. The import
+  // lease stays with this job while the playback sheet is up.
+  var selectedFileURL: URL? { file }
   var hasStarted: Bool { plan != nil }
   var providerName: String { plan.map { $0.engine.displayName } ?? "" }
   var usesApple: Bool { if let plan, case .apple = plan.engine { return true }; return false }
@@ -2080,6 +2084,10 @@ enum MediaTranslationInitialMode: Sendable {
   private var sharedEngine
   @State private var showPacks = false
   @State private var showLiveAudio = false
+  // File picked from the 边播放边翻译 button itself (only when no file
+  // is selected yet); it goes straight to playback, batch selection
+  // is untouched.
+  @State private var livePickedURL: URL?
   @State private var showHistory = false
   @State private var showMediaSettings = false
   @State private var showRegionVideo = false
@@ -2157,13 +2165,18 @@ enum MediaTranslationInitialMode: Sendable {
               Label("从相册选择视频", systemImage: "photo.on.rectangle").font(.subheadline)
             }
           }
-          Button { showLiveAudio = true } label: {
+          Button { openLivePlayback() } label: {
             HStack(spacing: 14) {
               Image(systemName: "play.circle.fill").font(.system(size: 44))
-              Text("边播放边翻译").font(.title2.weight(.bold))
+              VStack(alignment: .leading, spacing: 2) {
+                Text("边播放边翻译").font(.title2.weight(.bold))
+                Text(job.hasFile ? "使用已选文件：\(job.selectedName)" : "选择文件后直接播放")
+                  .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+              }
             }.frame(maxWidth: .infinity).padding(.vertical, 16)
               .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
-          }.buttonStyle(.plain).listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+          }.buttonStyle(.plain).disabled(job.importingPhoto)
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
         }
         if let resumable = job.resumable {
           Section("未完成任务") {
@@ -2218,9 +2231,13 @@ enum MediaTranslationInitialMode: Sendable {
           if !job.hasStarted {
             MediaEnginePicker(providers: store.providers, selection: engineSelection).disabled(job.busy)
             if MediaEnginePicker.isUnselected(engineSelection.wrappedValue) {
-              Text("请选择识别引擎后再开始。").font(.caption).foregroundStyle(.secondary)
+              Text("请选择翻译引擎后再开始。").font(.caption).foregroundStyle(.secondary)
             }
-          } else { Text(job.providerName).font(.caption) }
+          } else { Text("翻译引擎：\(job.providerName)").font(.caption) }
+          // Recognition (Apple 离线 / Whisper tier) and the local-AI
+          // translation model are separate from the 翻译引擎 above;
+          // show the current selections and tap through to 音视频设置.
+          MediaEngineSummaryRows { showMediaSettings = true }
           Picker("原始语音语言", selection: $fromID) { ForEach(Language.all.filter { $0.id != toID }) { Text($0.name).tag($0.id) } }.disabled(job.hasStarted || job.busy)
           if job.identifyingLanguage {
             HStack { ProgressView(); Text("正在自动识别源语言…").font(.caption) }
@@ -2234,7 +2251,14 @@ enum MediaTranslationInitialMode: Sendable {
             Label("仅设备端语音识别", systemImage: "lock.shield").font(.caption)
           }
           if !job.hasStarted, let engine = resolvedEngine, case .cloud = engine, !engine.isOnDevice {
-            Toggle("允许发送识别文字至所选服务商（可能计费）", isOn: Binding(get: { consentedEngine == engine }, set: { consentedEngine = $0 ? engine : nil })).disabled(job.busy)
+            Toggle("允许发送识别文字至所选服务商（可能计费）", isOn: Binding(
+              get: { consentedEngine == engine },
+              set: { allowed in
+                consentedEngine = allowed ? engine : nil
+                // Remembered for this exact engine; no re-checking it
+                // on every visit/file (revocable by switching it off).
+                MediaCloudConsentStore.setConsented(allowed, for: engine)
+              })).disabled(job.busy)
           }
           if job.hasStarted ? job.usesApple : engineSelection.wrappedValue == FeatureTranslationEngine.appleID {
             Button("下载 Apple 语言包") { showPacks = true }.disabled(job.busy)
@@ -2415,7 +2439,13 @@ enum MediaTranslationInitialMode: Sendable {
         }
         .background { AppleFeatureTranslationHost(translator: job.appleTranslator) }
         .sheet(isPresented: $showPacks) { OfflineTranslationView(initial: "", fromID: from.id, toID: to.id).environmentObject(store) }
-        .sheet(isPresented: $showLiveAudio) { LiveVideoAudioView(kind: video ? .video : .audio).environmentObject(store) }
+        .sheet(isPresented: $showLiveAudio, onDismiss: { livePickedURL = nil }) {
+          LiveVideoAudioView(kind: video ? .video : .audio,
+                             initialFile: job.selectedFileURL ?? livePickedURL,
+                             inheritedFromID: fromID, inheritedToID: toID,
+                             inheritedLocalSpeech: onDevice, autoStart: true)
+            .environmentObject(store)
+        }
         .sheet(isPresented: $showHistory) { HistoryView().environmentObject(store) }
         .sheet(isPresented: $showMediaSettings) {
           MediaSettingsView(format: $format, language: $language,
@@ -2443,7 +2473,10 @@ enum MediaTranslationInitialMode: Sendable {
           }
         }
         .onChange(of: resolvedEngine) { _, _ in
-          consentedEngine = nil; if job.busy { job.cancel() }
+          // Restore this engine's remembered consent instead of
+          // clearing it: only an engine never approved starts off.
+          consentedEngine = MediaCloudConsentStore.isConsented(resolvedEngine) ? resolvedEngine : nil
+          if job.busy { job.cancel() }
           if pendingAutoStart { scheduleAutoStart() }
         }
         .onChange(of: consentedEngine) { _, _ in if pendingAutoStart { scheduleAutoStart() } }
@@ -2474,6 +2507,7 @@ enum MediaTranslationInitialMode: Sendable {
         }
         .onChange(of: phase) { _, value in if value == .background && (job.busy || job.importingPhoto) { job.cancel() } }
         .onAppear {
+          consentedEngine = MediaCloudConsentStore.isConsented(resolvedEngine) ? resolvedEngine : nil
           job.checkForResumable(expectsVideo: video)
           // A mode switch recreated this view; now that the new mode's
           // fileImporter is in the hierarchy, present it exactly once.
@@ -2508,6 +2542,24 @@ enum MediaTranslationInitialMode: Sendable {
         .overlay(RoundedRectangle(cornerRadius: 14)
           .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5))
     }.buttonStyle(.plain)
+  }
+  // 边播放边翻译: with a file already selected, go straight to the
+  // playback page with that file (pausing any batch processing of it
+  // first; progress is kept and can be continued afterwards). Only
+  // when nothing is selected does the button pick a file, which then
+  // also goes straight to playback.
+  private func openLivePlayback() {
+    if job.selectedFileURL != nil {
+      pendingAutoStart = false; autoStartTask?.cancel(); autoStartTask = nil
+      if job.busy { job.cancel() }
+      livePickedURL = nil
+      showLiveAudio = true
+    } else {
+      DocumentPickerPresenter.present(types: video ? MediaFileTypes.video : MediaFileTypes.audio) { url in
+        livePickedURL = url
+        showLiveAudio = true
+      }
+    }
   }
   private func pickFile(videoMode: Bool) {
     // Always available, even mid-task: job.choose abandons the old job
@@ -2546,7 +2598,7 @@ enum MediaTranslationInitialMode: Sendable {
     }
     if job.identifyingLanguage && !force { return false }
     guard !MediaEnginePicker.isUnselected(engineSelection.wrappedValue) else {
-      job.setError("请选择识别引擎，选好后自动开始处理"); return false
+      job.setError("请选择翻译引擎，选好后自动开始处理"); return false
     }
     do {
       let selection = engineSelection.wrappedValue

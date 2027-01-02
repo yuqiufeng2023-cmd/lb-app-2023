@@ -843,14 +843,17 @@ enum KeyboardRevocationBarrierPolicy {
     let appleOffline = UserDefaults.standard.bool(forKey: "textAppleOfflineV110")
     // Safari plugin engine: separately selectable in plugin settings
     // (safariProviderID in shared defaults); empty/unknown follows the
-    // main engine. It is published independently of the keyboard engine:
-    // previously a main engine without a usable key (or a failed mirror)
-    // revoked everything, so the plugin reported "no engine" even when
-    // its own selected engine was fully configured. The key itself never
-    // enters the extension JS; only name/model/status are shared.
+    // global default engine (legacy: the active provider). It is
+    // published independently of the keyboard engine: previously a main
+    // engine without a usable key (or a failed mirror) revoked
+    // everything, so the plugin reported "no engine" even when its own
+    // selected engine was fully configured. The key itself never enters
+    // the extension JS; only name/model/status are shared.
     let safariID = shared.string(forKey: "safariProviderID") ?? ""
-    let safari = providers.first(where: { $0.id.uuidString == safariID }) ?? provider
-    let safariFollowsMain = safari.id == provider.id
+    let safariPinned = providers.first(where: { $0.id.uuidString == safariID })
+    let safari = safariPinned
+      ?? DefaultTranslationEngine.provider(providers: providers) ?? provider
+    let safariFollowsDefault = safariPinned == nil
     shared.set(safari.name, forKey: "safariEngineName")
     shared.set(safari.model, forKey: "safariEngineModel")
     func payload(_ p: Provider, version: String, offline: Bool) -> [String: Any] {
@@ -871,7 +874,17 @@ enum KeyboardRevocationBarrierPolicy {
     }
     let keyboardVersion = versions[provider.id]
     let keyboardScope = TranslationAPI.credentialScope(provider)
-    let safariBlockedOffline = safariFollowsMain && appleOffline
+    // Following the default blocks the plugin when that default cannot
+    // serve it: Apple offline (explicitly chosen, or the legacy
+    // main-engine flag before any default was set) or a deleted default
+    // provider. Never silently publish another paid engine instead; a
+    // pinned plugin engine never blocks.
+    let safariDefaultIsApple = DefaultTranslationEngine.isAppleOffline()
+      || (DefaultTranslationEngine.stored.isEmpty && appleOffline)
+    let safariBlockedOffline = safariFollowsDefault
+      && (safariDefaultIsApple
+        || (!DefaultTranslationEngine.stored.isEmpty
+          && DefaultTranslationEngine.provider(providers: providers) == nil))
     let safariVersion = safariBlockedOffline ? nil : versions[safari.id]
     let safariScope = TranslationAPI.credentialScope(safari)
     let keyboardJSON = keyboardVersion.flatMap {
@@ -918,11 +931,11 @@ enum KeyboardRevocationBarrierPolicy {
       shared.removeObject(forKey: "safariProviderCatalogJSON")
     }
     if keyboardJSON == nil && safariJSON == nil && catalog.isEmpty {
-      shared.set(safariBlockedOffline ? "appleOffline" : "missingKey",
+      shared.set(safariBlockedOffline && safariDefaultIsApple ? "appleOffline" : "missingKey",
                  forKey: "safariEngineStatus")
       revokeKeyboardSharedAuthorization(shared: shared, reason: "mirrorUnverified")
       // Revoke overwrote the status; restore the specific reason.
-      shared.set(safariBlockedOffline ? "appleOffline" : "missingKey",
+      shared.set(safariBlockedOffline && safariDefaultIsApple ? "appleOffline" : "missingKey",
                  forKey: "safariEngineStatus")
       shared.set(safari.name, forKey: "safariEngineName")
       shared.set(safari.model, forKey: "safariEngineModel")
@@ -950,7 +963,7 @@ enum KeyboardRevocationBarrierPolicy {
           shared.set("ready", forKey: "safariEngineStatus")
         } else {
           shared.removeObject(forKey: "safariProviderJSON")
-          shared.set(safariBlockedOffline ? "appleOffline" : "missingKey",
+          shared.set(safariBlockedOffline && safariDefaultIsApple ? "appleOffline" : "missingKey",
                      forKey: "safariEngineStatus")
         }
         shared.removeObject(forKey: Self.keyboardAuthorizationRevokedGenerationKey)
@@ -1681,9 +1694,20 @@ struct TranslationStatusView: View {
   @State private var showHistory = false
   @State private var flipResult = false
   // This page's own engine choice (provider UUID, or "apple" for offline).
-  // The store still owns the single active provider; entering the page
-  // restores this page's choice into it, so pages do not drag each other.
+  // Empty means "跟随默认引擎" (设置 → 翻译引擎). The store still owns the
+  // single active provider; entering the page restores this page's
+  // effective choice into it, so pages do not drag each other.
   @AppStorage("textPageEngineV1") private var pageEngineID = ""
+  @AppStorage(DefaultTranslationEngine.storageKey) private var defaultEngineID = ""
+  private var followingDefault: Bool { pageEngineID.isEmpty }
+  private var engineShortName: String {
+    appleOffline ? "Apple 离线" : store.current.name
+  }
+  private var defaultEngineName: String {
+    DefaultTranslationEngine.shortName(providers: store.providers,
+      current: store.current, legacyAppleOffline: appleOffline,
+      storedValue: defaultEngineID)
+  }
   private var busy: Bool { task != nil }
   private var from: Language? { Language.all.first { $0.id == sourceID } }
   private var target: Language { Language.all.first { $0.id == targetID } ?? Language.all[0] }
@@ -1753,15 +1777,79 @@ struct TranslationStatusView: View {
   private func applyPageEngine() {
     guard !busy else { return }
     if pageEngineID == "apple" { if !appleOffline { appleOffline = true }; return }
+    if followingDefault {
+      // Follow the global default; with no default ever set, keep the
+      // legacy main engine exactly as it was left.
+      if DefaultTranslationEngine.isAppleOffline() {
+        if !appleOffline { appleOffline = true }
+      } else if let provider = DefaultTranslationEngine.provider(providers: store.providers) {
+        if appleOffline { appleOffline = false }
+        if store.active != provider.id { store.active = provider.id }
+      }
+      return
+    }
     guard let id = UUID(uuidString: pageEngineID),
       store.providers.contains(where: { $0.id == id }) else { return }
     if appleOffline { appleOffline = false }
     if store.active != id { store.active = id }
   }
+  private func followDefaultEngine() {
+    pageEngineID = ""
+    // With no explicit default, following means the current main provider.
+    if defaultEngineID.isEmpty { appleOffline = false }
+    applyPageEngine()
+  }
   private func selectPageProvider(_ provider: Provider) {
     pageEngineID = provider.id.uuidString
     store.active = provider.id
     appleOffline = false
+  }
+  // Engine switcher shown at the result card's top-right corner (outside
+  // the 180°-flipped text area, so it never inverts): current engine name
+  // is always visible, one tap switches or returns to following default.
+  private var engineMenu: some View {
+    Menu {
+      Button { followDefaultEngine() } label: {
+        Label("跟随默认引擎（\(defaultEngineName)）",
+              systemImage: followingDefault ? "checkmark.circle.fill" : "arrow.uturn.backward.circle")
+      }
+      Button { pageEngineID = "apple"; appleOffline = true } label: {
+        Label("Apple 离线翻译", systemImage: appleOffline && !followingDefault ? "checkmark.circle.fill" : "iphone")
+      }
+      Button {
+        if let id = store.activateAppleFoundationModels() {
+          pageEngineID = id.uuidString; appleOffline = false
+        }
+      } label: {
+        Label("苹果AI（免费）", systemImage: !appleOffline && store.activeIsAppleFoundationModels ? "checkmark.circle.fill" : "sparkles")
+      }
+      Button {
+        if let id = store.activateLocalLLM() { pageEngineID = id.uuidString; appleOffline = false }
+      } label: {
+        Label("本地AI模型（免费·端侧）", systemImage: !appleOffline && store.activeIsLocalLLM ? "checkmark.circle.fill" : "cpu")
+      }
+      // The Apple AI / local providers are the pinned entries above;
+      // excluding them here prevents duplicate menu rows.
+      ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { provider in
+        Section(provider.name) {
+          Button { selectPageProvider(provider) } label: {
+            Label(provider.model.isEmpty ? "未配置模型" : provider.model,
+              systemImage: !appleOffline && !followingDefault && store.active == provider.id ? "checkmark.circle.fill" : "circle")
+          }.disabled(provider.model.isEmpty || provider.textModelIssue != nil)
+          ForEach((store.favorites[provider.id.uuidString] ?? []).filter { provider.mode != .gemini || Provider.geminiTextModelIssue($0) == nil }, id: \.self) { model in
+            Button(model) {
+              var p = provider; p.model = model
+              pageEngineID = provider.id.uuidString
+              store.update(p, activate: true); appleOffline = false
+            }
+          }
+        }
+      }
+      Button { showOffline = true } label: { Label("Apple 语言包 / 独立离线翻译", systemImage: "arrow.down.circle") }
+    } label: {
+      EngineChipLabel(name: engineShortName, followingDefault: followingDefault)
+    }.accessibilityLabel("当前引擎\(engineShortName)\(followingDefault ? "，跟随默认" : "")，点按切换引擎")
+      .disabled(busy)
   }
   var body: some View {
     GeometryReader { geo in
@@ -1811,6 +1899,9 @@ struct TranslationStatusView: View {
               .disabled(busy || result.isEmpty || source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || resolvedSource?.id == targetID)
           }.foregroundStyle(Color.indigo)
         } }
+        .overlay(alignment: .topTrailing) {
+          engineMenu.padding(.top, 10).padding(.trailing, 12)
+        }
         // Middle, row 1: language choice (source may be automatic).
         LanguageSelectionBar(swapDisabled: sourceComposing || resolvedSource == nil || resolvedSource?.id == targetID, onSwap: {
             guard let actual = resolvedSource, actual.id != targetID else { return }
@@ -1852,43 +1943,6 @@ struct TranslationStatusView: View {
           Menu {
             Button { showHistory = true } label: { Label("历史记录", systemImage: "clock") }
             Menu {
-              Button { pageEngineID = "apple"; appleOffline = true } label: {
-                Label("Apple 离线翻译", systemImage: appleOffline ? "checkmark.circle.fill" : "iphone")
-              }
-              Button {
-                if let id = store.activateAppleFoundationModels() {
-                  pageEngineID = id.uuidString; appleOffline = false
-                }
-              } label: {
-                Label("苹果AI（免费）", systemImage: !appleOffline && store.activeIsAppleFoundationModels ? "checkmark.circle.fill" : "sparkles")
-              }
-              Button {
-                if let id = store.activateLocalLLM() { pageEngineID = id.uuidString; appleOffline = false }
-              } label: {
-                Label("本地AI模型（免费·端侧）", systemImage: !appleOffline && store.activeIsLocalLLM ? "checkmark.circle.fill" : "cpu")
-              }
-              // The Apple AI provider is represented by the pinned entry
-              // above; excluding it here prevents a duplicate menu row.
-              ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { provider in
-                Section(provider.name) {
-                  Button {
-                    selectPageProvider(provider)
-                  } label: {
-                    Label(provider.model.isEmpty ? "未配置模型" : provider.model,
-                      systemImage: !appleOffline && store.active == provider.id ? "checkmark.circle.fill" : "circle")
-                  }.disabled(provider.model.isEmpty || provider.textModelIssue != nil)
-                  ForEach((store.favorites[provider.id.uuidString] ?? []).filter { provider.mode != .gemini || Provider.geminiTextModelIssue($0) == nil }, id: \.self) { model in
-                    Button(model) {
-                      var p = provider; p.model = model
-                      pageEngineID = provider.id.uuidString
-                      store.update(p, activate: true); appleOffline = false
-                    }
-                  }
-                }
-              }
-              Button { showOffline = true } label: { Label("Apple 语言包 / 独立离线翻译", systemImage: "arrow.down.circle") }
-            } label: { Label("选择翻译引擎", systemImage: "cpu") }
-            Menu {
               Picker("翻译风格", selection: $style) {
                 Text("自然").tag("natural"); Text("正式").tag("formal"); Text("口语").tag("spoken")
               }
@@ -1897,15 +1951,15 @@ struct TranslationStatusView: View {
             Toggle("流式文字翻译（实验）", isOn: $streamTranslation).disabled(busy || appleOffline)
           } label: {
             // Filled gear (the outline gear reads as a sun at this size);
-            // the menu only holds this page's engine/history/style choices,
-            // never the global settings page.
+            // the engine lives on the result card corner, so this menu
+            // only holds history/style choices, never global settings.
             Image(systemName: "gearshape.fill").font(.system(size: 27, weight: .medium))
               .frame(maxWidth: .infinity, minHeight: 52)
               .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
               .contentShape(Rectangle())
           }.accessibilityLabel("本页设置菜单").disabled(busy)
         }.frame(maxWidth: .infinity, alignment: .center).foregroundStyle(Color.indigo)
-        TranslationStatusView(text: (appleOffline ? "Apple 离线翻译（本页引擎）" : "\(store.current.name) · \(store.current.model.isEmpty ? "请在设置中选择模型" : store.current.model)") + (autoTranslate ? " · 自动翻译开" : " · 自动翻译关"))
+        TranslationStatusView(text: "引擎：\(appleOffline ? "Apple 离线翻译" : "\(store.current.name) · \(store.current.model.isEmpty ? "请在设置中选择模型" : store.current.model)")\(followingDefault ? "（跟随默认）" : "")" + (autoTranslate ? " · 自动翻译开" : " · 自动翻译关"))
         if appleOffline {
           Text("使用已安装的 Apple 语言包；不使用云端提示词、流式输出或收费 API。未安装请在设置菜单里打开语言包页面。")
             .font(.caption).foregroundStyle(.secondary)
@@ -2195,9 +2249,17 @@ struct TranslationStatusView: View {
   @State private var showCamera = false
   @State private var showPhotoPicker = false
   @AppStorage("fontSize") private var fontSize = 23.0
-  // This page's own engine choice; restored into the store on entry (see
-  // TextTranslationPage.pageEngineID).
+  // This page's own engine choice; empty follows the global default.
+  // Restored into the store on entry (see TextTranslationPage.pageEngineID).
   @AppStorage("interpreterPageEngineV1") private var pageEngineID = ""
+  @AppStorage(DefaultTranslationEngine.storageKey) private var defaultEngineID = ""
+  private var followingDefault: Bool { pageEngineID.isEmpty }
+  private var engineShortName: String { appleOffline ? "Apple 离线" : store.current.name }
+  private var defaultEngineName: String {
+    DefaultTranslationEngine.shortName(providers: store.providers,
+      current: store.current, legacyAppleOffline: appleOffline,
+      storedValue: defaultEngineID)
+  }
   enum Sheet: String, Identifiable {
     case settings, compare, live, screenshot, phrases, recovery, ocrRecovery, offline, history
     var id: String { rawValue }
@@ -2219,10 +2281,75 @@ struct TranslationStatusView: View {
   private func applyPageEngine() {
     guard !locked else { return }
     if pageEngineID == "apple" { if !appleOffline { appleOffline = true }; return }
+    if followingDefault {
+      if DefaultTranslationEngine.isAppleOffline() {
+        if !appleOffline { appleOffline = true }
+      } else if let provider = DefaultTranslationEngine.provider(providers: store.providers) {
+        if appleOffline { appleOffline = false }
+        if store.active != provider.id { store.active = provider.id }
+      }
+      return
+    }
     guard let id = UUID(uuidString: pageEngineID),
       store.providers.contains(where: { $0.id == id }) else { return }
     if appleOffline { appleOffline = false }
     if store.active != id { store.active = id }
+  }
+  private func followDefaultEngine() {
+    pageEngineID = ""
+    if defaultEngineID.isEmpty { appleOffline = false }
+    applyPageEngine()
+  }
+  // Engine switcher beside the mode switch: name always visible, one tap
+  // to switch this page or return to following the global default.
+  private var engineMenu: some View {
+    Menu {
+      Button { followDefaultEngine() } label: {
+        Label("跟随默认引擎（\(defaultEngineName)）",
+              systemImage: followingDefault ? "checkmark.circle.fill" : "arrow.uturn.backward.circle")
+      }
+      Button { pageEngineID = "apple"; appleOffline = true } label: {
+        Label("Apple 离线口译", systemImage: appleOffline && !followingDefault ? "checkmark.circle.fill" : "iphone")
+      }
+      Button {
+        if let id = store.activateAppleFoundationModels() {
+          pageEngineID = id.uuidString; appleOffline = false
+        }
+      } label: {
+        Label("苹果AI（免费）", systemImage: !appleOffline && store.activeIsAppleFoundationModels ? "checkmark.circle.fill" : "sparkles")
+      }
+      Button {
+        if let id = store.activateLocalLLM() { pageEngineID = id.uuidString; appleOffline = false }
+      } label: {
+        Label("本地AI模型（免费·端侧）", systemImage: !appleOffline && store.activeIsLocalLLM ? "checkmark.circle.fill" : "cpu")
+      }
+      ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { p in
+        Section(p.name) {
+          Button {
+            pageEngineID = p.id.uuidString; store.active = p.id; appleOffline = false
+          } label: {
+            Label(p.model.isEmpty ? "未配置模型" : p.model,
+              systemImage: !appleOffline && !followingDefault && store.active == p.id ? "checkmark.circle.fill" : "circle")
+          }.disabled(p.model.isEmpty || p.textModelIssue != nil)
+          ForEach((store.favorites[p.id.uuidString] ?? []).filter { p.mode != .gemini || Provider.geminiTextModelIssue($0) == nil }, id: \.self) { m in
+            Button(m) {
+              var selected = p
+              selected.model = m
+              pageEngineID = p.id.uuidString
+              store.update(selected, activate: true)
+              appleOffline = false
+            }
+          }
+        }
+      }
+      Button("检查 / 下载 Apple 语言包") { sheet = .offline }
+      Button("管理常用模型") { sheet = .settings }
+    } label: {
+      EngineChipLabel(name: engineShortName, followingDefault: followingDefault)
+        .frame(maxWidth: 150, minHeight: 52)
+        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
+    }.accessibilityLabel("当前引擎\(engineShortName)\(followingDefault ? "，跟随默认" : "")，点按切换引擎")
+      .disabled(locked)
   }
   private func selectMode(_ next: InterpretationMode) {
     guard next != mode else { return }
@@ -2263,7 +2390,10 @@ struct TranslationStatusView: View {
               captionBuffer.flipDirections()
             }, left: { languageMenu($localID, excluding: remote.id) },
                right: { languageMenu($remoteID, excluding: local.id) })
-          InterpretationModePicker(mode: $mode, onSelect: selectMode)
+          HStack(spacing: 8) {
+            InterpretationModePicker(mode: $mode, onSelect: selectMode)
+            engineMenu
+          }
           HStack(spacing: 8) {
             TranslationActionButton(icon: "arrow.left.arrow.right", label: "互换双方语言", disabled: locked) {
               speech.stopPlayback()
@@ -2276,49 +2406,17 @@ struct TranslationStatusView: View {
             TranslationActionButton(icon: "trash", label: "清屏") { clearInterpreterScreen() }
             Menu {
               Button { sheet = .history } label: { Label("历史记录", systemImage: "clock") }
-              Button { sheet = .settings } label: { Label("设置", systemImage: "gearshape.fill") }
               Menu {
-                Button { pageEngineID = "apple"; appleOffline = true; sheet = .offline } label: {
-                  Label("Apple 离线口译", systemImage: appleOffline ? "checkmark.circle.fill" : "iphone")
-                }
-                Button {
-                  if let id = store.activateAppleFoundationModels() {
-                    pageEngineID = id.uuidString; appleOffline = false
-                  }
-                } label: {
-                  Label("苹果AI（免费）", systemImage: !appleOffline && store.activeIsAppleFoundationModels ? "checkmark.circle.fill" : "sparkles")
-                }
-                // Pinned Apple AI entry above replaces its provider row.
-                ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { p in
-                  Section(p.name) {
-                    Button {
-                      pageEngineID = p.id.uuidString; store.active = p.id; appleOffline = false
-                    } label: {
-                      Label(p.model.isEmpty ? "未配置模型" : p.model,
-                        systemImage: !appleOffline && store.active == p.id ? "checkmark.circle.fill" : "circle")
-                    }.disabled(p.model.isEmpty || p.textModelIssue != nil)
-                    ForEach((store.favorites[p.id.uuidString] ?? []).filter { p.mode != .gemini || Provider.geminiTextModelIssue($0) == nil }, id: \.self) { m in
-                      Button(m) {
-                        var selected = p
-                        selected.model = m
-                        pageEngineID = p.id.uuidString
-                        store.update(selected, activate: true)
-                        appleOffline = false
-                      }
+                Button { sheet = .settings } label: { Label("全局设置", systemImage: "gearshape.fill") }
+                Menu {
+                  ForEach(SpeechRecognitionTier.allCases) { tier in
+                    Button { recognitionTierRaw = tier.rawValue } label: {
+                      Label(tier.label, systemImage: recognitionTier == tier ? "checkmark.circle.fill" : "circle")
                     }
                   }
-                }
-                Button("检查 / 下载 Apple 语言包") { sheet = .offline }
-                Button("管理常用模型") { sheet = .settings }
-              } label: { Label("选择翻译引擎", systemImage: "cpu") }
-              Menu {
-                ForEach(SpeechRecognitionTier.allCases) { tier in
-                  Button { recognitionTierRaw = tier.rawValue } label: {
-                    Label(tier.label, systemImage: recognitionTier == tier ? "checkmark.circle.fill" : "circle")
-                  }
-                }
-                Text(recognitionTier.explanation)
-              } label: { Label("识别精度：\(recognitionTier.label)", systemImage: "slider.horizontal.3") }
+                  Text(recognitionTier.explanation)
+                } label: { Label("识别精度：\(recognitionTier.label)", systemImage: "slider.horizontal.3") }
+              } label: { Label("设置", systemImage: "gearshape.fill") }
             } label: {
               Image(systemName: "gearshape.fill").font(.system(size: 27, weight: .medium))
                 .frame(maxWidth: .infinity, minHeight: 52)

@@ -496,18 +496,44 @@ private struct OfflineTranslationJob {
 
 @MainActor struct FeatureEnginePicker: View {
   let providers: [Provider]
+  var defaultName = ""
   @Binding var selection: String
   var body: some View {
     Picker("翻译引擎", selection: $selection) {
-      Text("跟随全局翻译引擎").tag(FeatureTranslationEngine.currentID)
+      Text(defaultName.isEmpty ? "跟随默认引擎" : "跟随默认引擎（\(defaultName)）")
+        .tag(FeatureTranslationEngine.currentID)
       Text("Apple 离线翻译").tag(FeatureTranslationEngine.appleID)
       Text("苹果AI（免费·端侧）").tag(FeatureTranslationEngine.appleFoundationModelsID)
-      ForEach(providers) { Text("\($0.name) · \($0.model)").tag($0.id.uuidString) }
-      if selection != FeatureTranslationEngine.appleID && selection != FeatureTranslationEngine.appleFoundationModelsID && selection != FeatureTranslationEngine.currentID &&
+      Text("本地AI模型（免费·端侧）").tag(FeatureTranslationEngine.localLLMID)
+      ForEach(providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) {
+        Text("\($0.name) · \($0.model)").tag($0.id.uuidString)
+      }
+      if selection != FeatureTranslationEngine.appleID && selection != FeatureTranslationEngine.appleFoundationModelsID && selection != FeatureTranslationEngine.localLLMID && selection != FeatureTranslationEngine.currentID &&
         !providers.contains(where: { $0.id.uuidString == selection }) {
         Text("已选引擎不可用，请重新选择").tag(selection)
       }
     }
+  }
+}
+
+// Compact "引擎：X（跟随默认）›" chip label shared by the translation home
+// (result-card corner) and the interpretation pages (beside the mode
+// switch), so the current engine is always visible and one tap away
+// instead of buried in a gear menu.
+@MainActor struct EngineChipLabel: View {
+  let name: String
+  var followingDefault = false
+  var body: some View {
+    HStack(spacing: 3) {
+      Image(systemName: "cpu").font(.caption2.weight(.semibold))
+      Text(followingDefault ? "\(name)（跟随默认）" : name)
+        .font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+      Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+    }
+    .foregroundStyle(Color.indigo)
+    .padding(.horizontal, 9).padding(.vertical, 5)
+    .background(Color.indigo.opacity(0.12), in: Capsule())
+    .contentShape(Capsule())
   }
 }
 

@@ -2508,8 +2508,15 @@ private final class LiveViewLifetime: ObservableObject {
   @State private var showOffline = false
   // This page's own text-translation engine choice (provider UUID),
   // restored into the store on entry like the other pages, so pages do
-  // not drag each other's engine along. Empty follows the store.
+  // not drag each other's engine along. Empty follows the global default
+  // engine (an Apple-offline default cannot serve realtime text, so the
+  // current provider stays in that case).
   @AppStorage("livePageEngineV1") private var pageEngineID = ""
+  @AppStorage(DefaultTranslationEngine.storageKey) private var defaultEngineID = ""
+  private var followingDefault: Bool { pageEngineID.isEmpty }
+  private var defaultEngineName: String {
+    DefaultTranslationEngine.shortName(providers: store.providers, current: store.current, storedValue: defaultEngineID)
+  }
   @State private var error = ""
   @AppStorage("liveFlipRemote") private var flip = true
   @AppStorage("liveAutoReconnect") private var autoReconnect = false
@@ -2950,10 +2957,57 @@ private final class LiveViewLifetime: ObservableObject {
       model: resultModel.isEmpty ? store.current.model : resultModel, starred: true, kind: .live))
   }
   private func applyPageEngine() {
-    guard !activeOrLaunching, !typingBusy, editing == nil,
-      let id = UUID(uuidString: pageEngineID),
+    guard !activeOrLaunching, !typingBusy, editing == nil else { return }
+    if followingDefault {
+      if let provider = DefaultTranslationEngine.provider(providers: store.providers),
+         store.active != provider.id { store.active = provider.id }
+      return
+    }
+    guard let id = UUID(uuidString: pageEngineID),
       store.providers.contains(where: { $0.id == id }) else { return }
     if store.active != id { store.active = id }
+  }
+  private func followDefaultEngine() {
+    pageEngineID = ""
+    applyPageEngine()
+  }
+  // Engine switcher beside the mode switch (see InterpreterView).
+  private var engineMenu: some View {
+    Menu {
+      Button { followDefaultEngine() } label: {
+        Label("跟随默认引擎（\(defaultEngineName)）",
+              systemImage: followingDefault ? "checkmark.circle.fill" : "arrow.uturn.backward.circle")
+      }
+      if DefaultTranslationEngine.isAppleOffline() {
+        Text("默认是 Apple 离线，实时同传文字仍用当前引擎 \(store.current.name)")
+      }
+      Button {
+        if let id = store.activateAppleFoundationModels() { pageEngineID = id.uuidString }
+      } label: {
+        Label("苹果AI（免费）", systemImage: store.activeIsAppleFoundationModels && !followingDefault ? "checkmark.circle.fill" : "sparkles")
+      }
+      Button {
+        if let id = store.activateLocalLLM() { pageEngineID = id.uuidString }
+      } label: {
+        Label("本地AI模型（免费·端侧）", systemImage: store.activeIsLocalLLM && !followingDefault ? "checkmark.circle.fill" : "cpu")
+      }
+      ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { provider in
+        Section(provider.name) {
+          Button { selectPageProvider(provider) } label: {
+            Label(provider.model.isEmpty ? "未配置模型" : provider.model,
+              systemImage: !followingDefault && store.active == provider.id ? "checkmark.circle.fill" : "circle")
+          }.disabled(provider.model.isEmpty || provider.textModelIssue != nil)
+          ForEach((store.favorites[provider.id.uuidString] ?? []).filter { provider.mode != .gemini || Provider.geminiTextModelIssue($0) == nil }, id: \.self) { model in
+            Button(model) { selectPageModel(provider, model: model) }
+          }
+        }
+      }
+    } label: {
+      EngineChipLabel(name: store.current.name, followingDefault: followingDefault)
+        .frame(maxWidth: 150, minHeight: 52)
+        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
+    }.accessibilityLabel("当前引擎\(store.current.name)\(followingDefault ? "，跟随默认" : "")，点按切换引擎")
+      .disabled(activeOrLaunching || typingBusy || editing != nil)
   }
   private func selectPageProvider(_ provider: Provider) {
     pageEngineID = provider.id.uuidString
@@ -3135,8 +3189,8 @@ private final class LiveViewLifetime: ObservableObject {
     NavigationStack {
       Form {
         Section("实时接口") {
-          LabeledContent("本页文字翻译引擎", value: "\(store.current.name) · \(store.current.model.isEmpty ? "未配置模型" : store.current.model)")
-          Text("引擎与模型在齿轮菜单里切换；这里只放高级项。").font(.caption).foregroundStyle(.secondary)
+          LabeledContent("本页文字翻译引擎", value: "\(store.current.name) · \(store.current.model.isEmpty ? "未配置模型" : store.current.model)\(followingDefault ? "（跟随默认）" : "")")
+          Text("引擎与模型在模式切换旁的引擎按钮里切换；这里只放高级项。").font(.caption).foregroundStyle(.secondary)
           if embedded { Text("实时同传固定使用自动双向识别：中文自动译意大利语，意大利语自动译中文，无需手动切换方向。").font(.caption).foregroundStyle(.secondary) }
           Picker("语音模式", selection: $fixedLanguage) {
             Text("指定语种 · 原文优先（推荐）").tag(true)
@@ -3239,48 +3293,22 @@ private final class LiveViewLifetime: ObservableObject {
       .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 12))
       .rotationEffect(.degrees(!localSide && flip ? 180 : 0))
   }
-  // The gear is a short menu, not the long form: history, this page's
-  // translation engine/model, Apple offline language packs, the typing
-  // auto-translate switch, and the advanced settings as a second level
-  // (every advanced option stays reachable there, nothing is deleted).
+  // The gear is a short menu: history and settings only. The engine
+  // switcher sits beside the mode switch; every former gear item stays
+  // reachable under 设置 (advanced form, offline packs, auto-translate).
   private var gearMenu: some View {
     Menu {
       Button { showHistory = true } label: { Label("历史记录", systemImage: "clock") }
         .disabled(typingBusy)
       Menu {
-        Text("当前：\(store.current.name) · \(store.current.model.isEmpty ? "未配置模型" : store.current.model)")
-        Button {
-          if let id = store.activateAppleFoundationModels() { pageEngineID = id.uuidString }
-        } label: {
-          Label("苹果AI（免费）", systemImage: store.activeIsAppleFoundationModels ? "checkmark.circle.fill" : "sparkles")
-        }
-        Button {
-          if let id = store.activateLocalLLM() { pageEngineID = id.uuidString }
-        } label: {
-          Label("本地AI模型（免费·端侧）", systemImage: store.activeIsLocalLLM ? "checkmark.circle.fill" : "cpu")
-        }
-        // The Apple AI provider is the pinned entry above; excluding it
-        // here prevents a duplicate menu row.
-        ForEach(store.providers.filter { !$0.isAppleFoundationModels && !$0.isLocalLLM }) { provider in
-          Section(provider.name) {
-            Button { selectPageProvider(provider) } label: {
-              Label(provider.model.isEmpty ? "未配置模型" : provider.model,
-                systemImage: store.active == provider.id ? "checkmark.circle.fill" : "circle")
-            }.disabled(provider.model.isEmpty || provider.textModelIssue != nil)
-            ForEach((store.favorites[provider.id.uuidString] ?? []).filter { provider.mode != .gemini || Provider.geminiTextModelIssue($0) == nil }, id: \.self) { model in
-              Button(model) { selectPageModel(provider, model: model) }
-            }
-          }
-        }
-      } label: { Label("选择本页翻译引擎 / 模型", systemImage: "cpu") }
-        .disabled(activeOrLaunching || typingBusy)
-      // Apple offline lives with its language packs: realtime voice
-      // still needs the OpenAI transcription key plus the engine above.
-      Button { showOffline = true } label: { Label("Apple 离线翻译 / 语言包", systemImage: "arrow.down.circle") }
-        .disabled(typingBusy)
-      Toggle("输入后自动翻译", isOn: $interpreterAutoTranslate)
-      Button { showConfig = true } label: { Label("高级同传设置", systemImage: "slider.horizontal.3") }
-        .disabled(activeOrLaunching || typingBusy)
+        Button { showConfig = true } label: { Label("高级同传设置", systemImage: "slider.horizontal.3") }
+          .disabled(activeOrLaunching || typingBusy)
+        // Apple offline lives with its language packs: realtime voice
+        // still needs the OpenAI transcription key plus the engine above.
+        Button { showOffline = true } label: { Label("Apple 离线翻译 / 语言包", systemImage: "arrow.down.circle") }
+          .disabled(typingBusy)
+        Toggle("输入后自动翻译", isOn: $interpreterAutoTranslate)
+      } label: { Label("设置", systemImage: "gearshape.fill") }
     } label: {
       Image(systemName: "gearshape.fill").font(.system(size: 27, weight: .medium))
         .frame(maxWidth: .infinity, minHeight: 52)
@@ -3316,7 +3344,11 @@ private final class LiveViewLifetime: ObservableObject {
         if editing == nil {
           LanguageSelectionBar(swapDisabled: !canChangeLanguages, swapLabel: "互换双方语言", onSwap: { swapLanguages() },
             left: { languagePicker(localSide: true) }, right: { languagePicker(localSide: false) })
-          if embedded { InterpretationModePicker(mode: $mode, onSelect: onSelectMode) }
+          HStack(spacing: 8) {
+            if embedded { InterpretationModePicker(mode: $mode, onSelect: onSelectMode) }
+            else { Spacer(minLength: 0) }
+            engineMenu
+          }
           HStack(spacing: 8) {
             TranslationActionButton(icon: "arrow.left.arrow.right", label: "互换双方语言",
               disabled: !canChangeLanguages) { swapLanguages() }

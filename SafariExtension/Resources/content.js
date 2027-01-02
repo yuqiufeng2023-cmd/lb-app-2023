@@ -95,25 +95,110 @@
   }
 
   // ---------- webpage bilingual ----------
-  const SELECTOR = "p, h1, h2, h3, h4, h5, h6, li, blockquote, td, th, figcaption, dt, dd";
-  function collect(root) {
-    const scope = root && root.querySelectorAll ? root : document.body;
-    return [...scope.querySelectorAll(SELECTOR)].filter((el) => {
-      if (el.dataset.lbDone || el.closest(".lb-translation, #lb-panel, nav, header, footer, aside, script, style")) return false;
-      const text = el.innerText && el.innerText.trim();
-      return text && text.length >= 2 && text.length <= 2000
-        && !el.querySelector(SELECTOR) && !alreadyTarget(text);
+  // Semantic blocks plus generic div/span: social feeds (Threads etc.)
+  // render post text as nested div/span, often <span dir="auto">, with
+  // no <p> at all — a semantic-only selector finds zero paragraphs there.
+  const SELECTOR = "p, h1, h2, h3, h4, h5, h6, li, blockquote, td, th, figcaption, dt, dd, div, span, article";
+  const SEMANTIC = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "LI",
+    "BLOCKQUOTE", "TD", "TH", "FIGCAPTION", "DT", "DD"]);
+  const BLOCK_DISPLAY = /^(block|flex|grid|table|list-item|flow-root)/;
+  function visibleText(el) {
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return "";
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return "";
+    return (el.innerText || "").replace(/[ \t]+/g, " ").trim();
+  }
+  function isLeafTextBlock(el, text) {
+    // A container whose text lives in block-level children is not itself
+    // a paragraph; its children are considered on their own. A post-text
+    // div/span holds only inline fragments (spans, links, <br>).
+    for (const child of el.children) {
+      if (child.classList?.contains("lb-translation")) continue;
+      if (!(child.textContent || "").trim()) continue;
+      if (BLOCK_DISPLAY.test(getComputedStyle(child).display)) return false;
+    }
+    // Mostly-link/button text is UI chrome (username + timestamp rows,
+    // action bars), not a post.
+    let interactive = 0;
+    el.querySelectorAll("a, button, [role='button'], [role='link']").forEach((n) => {
+      interactive += (n.innerText || "").trim().length;
     });
+    return interactive <= text.length * 0.5;
+  }
+  function textKey(text) {
+    let h = 0;
+    for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
+    return text.length + ":" + h;
+  }
+  function collect(root) {
+    let scope = root && root.querySelectorAll ? root : document.body;
+    // A text change inside an already-translated block (feed recycling)
+    // must re-evaluate that block, not just the changed fragment.
+    const doneAncestor = scope.closest?.("[data-lb-done]");
+    if (doneAncestor) scope = doneAncestor;
+    let pool = [...scope.querySelectorAll(SELECTOR)];
+    if (scope !== document.body && scope.matches?.(SELECTOR)) pool.unshift(scope);
+    const candidates = pool.filter((el) => {
+      if (el.dataset.lbPending) return false;
+      if (el.closest(".lb-translation, #lb-panel, #lb-toast, nav, header, footer, aside, script, style, [aria-hidden='true']")) return false;
+      if (el.isContentEditable) return false;
+      const raw = (el.textContent || "").trim();
+      if (raw.length < 2 || raw.length > 2400) return false;
+      const text = visibleText(el);
+      if (!text || text.length > 2000 || alreadyTarget(text)) return false;
+      if (el.dataset.lbDone) {
+        if (el.dataset.lbSource === textKey(text)) return false;
+        // Feed recycled this node for a different post: drop stale output.
+        if (el.nextElementSibling?.classList.contains("lb-translation")) {
+          el.nextElementSibling.remove();
+        }
+        delete el.dataset.lbDone; delete el.dataset.lbSource;
+      }
+      const letters = (text.match(/\p{L}/gu) || []).length;
+      if (letters < 2) return false;
+      if (!SEMANTIC.has(el.tagName)) {
+        // Generic div/span: require prose-like text, not a lone UI label,
+        // count, or timestamp.
+        if (text.length < 6) return false;
+        if (!/\s/.test(text) && text.length < 10) return false;
+        if (/^[\d.,\s]+[KMBkmb]?$/.test(text)) return false;
+        const link = el.closest("a, button, [role='button'], [role='link']");
+        if (link && !(text.length >= 20 && /\s/.test(text))) return false;
+      }
+      return isLeafTextBlock(el, text);
+    });
+    // Keep the outermost inline-only block; nested span fragments of the
+    // same post would otherwise each get their own translation.
+    const kept = candidates.filter((el) =>
+      !candidates.some((other) => other !== el && other.contains(el)));
+    // Translate what is on screen first (feeds keep hundreds below fold).
+    kept.sort((a, b) => {
+      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      const va = ra.bottom > 0 && ra.top < innerHeight ? 0 : 1;
+      const vb = rb.bottom > 0 && rb.top < innerHeight ? 0 : 1;
+      return va - vb || ra.top - rb.top;
+    });
+    return kept;
   }
   async function translatePage(root = document.body) {
     const els = collect(root).slice(0, 240);
     if (!els.length) return 0;
-    const texts = els.map((el) => el.innerText.trim());
-    const translations = await translateTexts(texts);
+    els.forEach((el) => { el.dataset.lbPending = "1"; });
+    const texts = els.map((el) => visibleText(el));
+    let translations;
+    try {
+      translations = await translateTexts(texts);
+    } catch (e) {
+      els.forEach((el) => delete el.dataset.lbPending);
+      throw e;
+    }
     let done = 0;
     els.forEach((el, i) => {
-      if (!translations[i] || translations[i] === texts[i] || el.dataset.lbDone) return;
+      delete el.dataset.lbPending;
       el.dataset.lbDone = "1";
+      el.dataset.lbSource = textKey(texts[i]);
+      if (!translations[i] || translations[i] === texts[i] || !el.isConnected) return;
       const node = document.createElement("div");
       node.className = "lb-translation";
       node.textContent = translations[i];
@@ -131,7 +216,8 @@
     updateFab();
     if (!on) {
       document.querySelectorAll(".lb-translation").forEach((n) => n.remove());
-      document.querySelectorAll("[data-lb-done]").forEach((n) => delete n.dataset.lbDone);
+      document.querySelectorAll("[data-lb-done]").forEach((n) => { delete n.dataset.lbDone; delete n.dataset.lbSource; });
+      document.querySelectorAll("[data-lb-pending]").forEach((n) => delete n.dataset.lbPending);
       observer && observer.disconnect(); observer = null;
       applyDisplayMode();
       return { ok: true, count: 0 };
@@ -141,15 +227,20 @@
       if (fresh && fresh.ok) config = { ...config, ...fresh };
     }
     observer = new MutationObserver((mutations) => {
-      if (!pageOn || translating) return;
-      const roots = [];
-      mutations.forEach((m) => m.addedNodes.forEach((n) => {
-        if (n.nodeType === 1 && !n.classList?.contains("lb-translation")
-          && n.id !== "lb-panel" && n.id !== "lb-fab") roots.push(n);
-      }));
-      if (roots.length) roots.forEach((r) => translatePage(r).catch(() => {}));
+      if (!pageOn) return;
+      const roots = new Set();
+      const consider = (n) => {
+        const el = n.nodeType === 1 ? n : n.parentElement;
+        if (el && !el.closest(".lb-translation, #lb-panel, #lb-fab, #lb-toast")) roots.add(el);
+      };
+      mutations.forEach((m) => {
+        m.addedNodes.forEach(consider);
+        // Feeds recycle existing nodes with new text instead of adding.
+        if (m.type === "characterData") consider(m.target);
+      });
+      roots.forEach((r) => translatePage(r).catch(() => {}));
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     translating = true; updateFab();
     try {
       const count = await translatePage();

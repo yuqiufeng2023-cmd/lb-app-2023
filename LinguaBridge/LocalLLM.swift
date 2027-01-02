@@ -119,6 +119,10 @@ struct LocalLLMModel: Identifiable, Equatable {
       ?? LocalLLMModel.all[0].repoID
   @Published private(set) var downloadingRepo: String?
   @Published private(set) var downloadProgress: Double?
+  // Byte-level progress for the in-flight download (the big weights
+  // file dominates, so whole-file progress sat at 0% for minutes).
+  @Published private(set) var downloadBytes: Int64 = 0
+  @Published private(set) var downloadTotalBytes: Int64 = 0
   @Published private(set) var lastError = ""
   private var downloadTask: Task<Void, Never>?
   private var container: ModelContainer?
@@ -167,12 +171,17 @@ struct LocalLLMModel: Identifiable, Equatable {
     lastError = ""
     downloadingRepo = model.repoID
     downloadProgress = 0
+    downloadBytes = 0
+    downloadTotalBytes = 0
     let dest = folder(model)
     downloadTask = Task { [weak self] in
       do {
-        try await Self.fetchRepo(model.repoID, into: dest) { fraction in
+        try await Self.fetchRepo(model.repoID, into: dest) { done, total in
           Task { @MainActor [weak self] in
-            if self?.downloadingRepo == model.repoID { self?.downloadProgress = fraction }
+            guard self?.downloadingRepo == model.repoID else { return }
+            self?.downloadBytes = done
+            self?.downloadTotalBytes = total
+            self?.downloadProgress = total > 0 ? min(Double(done) / Double(total), 1) : 0
           }
         }
         try Task.checkCancellation()
@@ -183,9 +192,15 @@ struct LocalLLMModel: Identifiable, Equatable {
       } catch is CancellationError {
         try? FileManager.default.removeItem(at: dest)
       } catch {
-        self?.lastError = "模型下载失败：\(error.localizedDescription)。可重试，或改用其他引擎。"
+        if Task.isCancelled {
+          try? FileManager.default.removeItem(at: dest)
+        } else {
+          self?.lastError = "模型下载失败：\(error.localizedDescription)。可重试，或改用其他引擎。"
+        }
       }
       self?.downloadProgress = nil
+      self?.downloadBytes = 0
+      self?.downloadTotalBytes = 0
       self?.downloadingRepo = nil
       self?.downloadTask = nil
     }
@@ -244,8 +259,10 @@ struct LocalLLMModel: Identifiable, Equatable {
 
   private struct HFFile: Decodable { let rfilename: String; let size: Int64? }
   private struct HFRepo: Decodable { let siblings: [HFFile] }
+  // progress(doneBytes, totalBytes), throttled to ~256 KB steps so the
+  // delegate's frequent callbacks do not flood the main actor.
   private static func fetchRepo(_ repoID: String, into dest: URL,
-                                progress: @escaping @Sendable (Double) -> Void) async throws {
+                                progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
     var request = URLRequest(url: URL(string: "https://huggingface.co/api/models/\(repoID)?blobs=true")!)
     request.timeoutInterval = 60
     let (data, response) = try await URLSession.shared.data(for: request)
@@ -260,19 +277,136 @@ struct LocalLLMModel: Identifiable, Equatable {
     }
     try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
     let total = max(files.reduce(Int64(0)) { $0 + ($1.size ?? 0) }, 1)
+    let throttle = LocalLLMProgressThrottle()
     var done: Int64 = 0
+    progress(0, total)
     for file in files {
       try Task.checkCancellation()
       let url = URL(string: "https://huggingface.co/\(repoID)/resolve/main/\(file.rfilename)")!
-      let (tmp, fileResponse) = try await URLSession.shared.download(from: url)
-      guard (fileResponse as? HTTPURLResponse)?.statusCode == 200 else {
-        throw LocalLLMError(message: "下载 \(file.rfilename) 失败")
-      }
       let target = dest.appendingPathComponent(file.rfilename)
-      try? FileManager.default.removeItem(at: target)
-      try FileManager.default.moveItem(at: tmp, to: target)
-      done += file.size ?? 0
-      progress(min(Double(done) / Double(total), 1))
+      let doneBefore = done
+      try await LocalLLMFileDownloader(destination: target).download(from: url) { written, expected in
+        // If the listing lacked a size, the response's expected length
+        // keeps the total honest instead of pinning progress at 100%.
+        let effectiveTotal = max(total, doneBefore + max(expected, 0))
+        throttle.emit(doneBefore + written, effectiveTotal, progress)
+      }
+      var landed: Int64?
+      if let values = try? target.resourceValues(forKeys: [.fileSizeKey]),
+         let size = values.fileSize { landed = Int64(size) }
+      done += landed ?? file.size ?? 0
+      progress(min(done, total), total)
+    }
+  }
+}
+
+// Throttles byte-progress callbacks to ~256 KB steps (plus the final
+// value), so a fast connection does not enqueue thousands of UI updates.
+private final class LocalLLMProgressThrottle: @unchecked Sendable {
+  private let lock = NSLock()
+  private var lastEmitted: Int64 = -1
+  func emit(_ done: Int64, _ total: Int64,
+            _ progress: @escaping @Sendable (Int64, Int64) -> Void) {
+    lock.lock()
+    let shouldEmit = done >= total || done - lastEmitted >= 262_144
+    if shouldEmit { lastEmitted = done }
+    lock.unlock()
+    if shouldEmit { progress(done, total) }
+  }
+}
+
+// One file download with byte-level progress via URLSessionDownloadDelegate
+// (URLSession.download(from:) only reported completion, so a ~900 MB
+// weights file showed 0% until it finished). The temp file is moved to
+// its destination inside didFinishDownloadingTo, before the system
+// deletes it. Cancelling the surrounding Task cancels the download and
+// surfaces CancellationError, preserving the manager's cancel cleanup.
+private final class LocalLLMFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+  private let destination: URL
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<Void, Error>?
+  private var task: URLSessionDownloadTask?
+  private var session: URLSession?
+  private var onProgress: (@Sendable (Int64, Int64) -> Void)?
+  private var moveError: Error?
+  private var finished = false
+
+  init(destination: URL) { self.destination = destination }
+
+  func download(from url: URL,
+                onProgress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        lock.lock()
+        self.continuation = continuation
+        self.onProgress = onProgress
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 60
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        self.session = session
+        let task = session.downloadTask(with: url)
+        self.task = task
+        lock.unlock()
+        task.resume()
+        if Task.isCancelled { task.cancel() }
+      }
+    } onCancel: {
+      lock.lock(); let task = self.task; lock.unlock()
+      task?.cancel()
+    }
+  }
+
+  private func finish(_ result: Result<Void, Error>) {
+    lock.lock()
+    guard !finished else { lock.unlock(); return }
+    finished = true
+    let continuation = self.continuation
+    self.continuation = nil
+    let session = self.session
+    self.session = nil
+    self.task = nil
+    self.onProgress = nil
+    lock.unlock()
+    session?.invalidateAndCancel()
+    continuation?.resume(with: result)
+  }
+
+  func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                  didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                  totalBytesExpectedToWrite: Int64) {
+    lock.lock(); let onProgress = self.onProgress; lock.unlock()
+    onProgress?(totalBytesWritten, totalBytesExpectedToWrite)
+  }
+
+  func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                  didFinishDownloadingTo location: URL) {
+    if let status = (downloadTask.response as? HTTPURLResponse)?.statusCode, status != 200 {
+      lock.lock()
+      moveError = LocalLLMError(message: "下载 \(destination.lastPathComponent) 失败（HTTP \(status)）")
+      lock.unlock()
+      return
+    }
+    do {
+      try? FileManager.default.removeItem(at: destination)
+      try FileManager.default.moveItem(at: location, to: destination)
+    } catch {
+      lock.lock(); moveError = error; lock.unlock()
+    }
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask,
+                  didCompleteWithError error: Error?) {
+    lock.lock(); let moveError = self.moveError; lock.unlock()
+    if let moveError {
+      finish(.failure(moveError))
+    } else if let error {
+      if (error as? URLError)?.code == .cancelled {
+        finish(.failure(CancellationError()))
+      } else {
+        finish(.failure(error))
+      }
+    } else {
+      finish(.success(()))
     }
   }
 }
@@ -281,10 +415,15 @@ struct LocalLLMModel: Identifiable, Equatable {
 // hidden; the RAM line explains the gate instead of offering a broken run.
 @MainActor struct LocalLLMSettingsSection: View {
   @ObservedObject private var manager = LocalLLMManager.shared
+  private static func megabytes(_ bytes: Int64) -> String {
+    String(format: "%.1f", Double(bytes) / 1_000_000)
+  }
   var body: some View {
     if LocalLLMModel.available.isEmpty {
       Text("本机硬件不支持本地AI模型。").font(.footnote).foregroundStyle(.secondary)
     } else {
+      Text("当前选用：\(manager.selected.name)（\(manager.isDownloadedSelected ? "已下载" : "未下载")）")
+        .font(.footnote).foregroundStyle(.secondary)
       ForEach(LocalLLMModel.available) { model in
         VStack(alignment: .leading, spacing: 4) {
           HStack {
@@ -310,7 +449,9 @@ struct LocalLLMModel: Identifiable, Equatable {
           }
           if manager.downloadingRepo == model.repoID {
             ProgressView(value: manager.downloadProgress ?? 0)
-            Text("正在下载 \(Int((manager.downloadProgress ?? 0) * 100))%")
+            Text(manager.downloadTotalBytes > 0
+                   ? "已下载 \(Self.megabytes(manager.downloadBytes)) MB / \(Self.megabytes(manager.downloadTotalBytes)) MB · \(Int((manager.downloadProgress ?? 0) * 100))%"
+                   : "正在获取文件列表…")
               .font(.footnote).foregroundStyle(.secondary)
           } else if manager.isDownloaded(model) {
             Text("已下载（\(manager.downloadedSizeText(model))）")
