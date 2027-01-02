@@ -20,6 +20,14 @@ import Foundation
     precondition(collect(Array(repeating: "a", count: 41), complete: true) == nil && reads == 0)
     precondition(collect(Array(repeating: "a", count: 41), complete: false)?.utf8.count == 79 && reads == 40)
     precondition(Collector.collect(count: -1, requireComplete: false) { _ in fatalError() } == nil)
+    // Dense chat screen: >40 observations keep the newest 40 lines in
+    // order instead of reading as no text; missing/oversized lines skip.
+    let dense = (0..<55).map { "line\($0)" }
+    let latest = Collector.collectLatest(count: dense.count) { dense[$0] }
+    precondition(latest.split(separator: "\n").count == 40 && latest.hasPrefix("line15\n") && latest.hasSuffix("\nline54"))
+    precondition(Collector.collectLatest(count: 0) { _ in fatalError() } == "")
+    precondition(Collector.collectLatest(count: 3) { [nil, large, "Buon natale"][$0] } == "Buon natale")
+    precondition(Collector.collectLatest(count: 2) { ["Auguri a tutti", ""][$0] } == "Auguri a tutti")
     // Compare the new collector with the former compactMap/join semantics
     // for varied bounded and over-budget Unicode inputs.
     let tokens: [String?] = [nil, "", "你好", "caffe\u{300}", "👨‍👩‍👧‍👦", "a\n", String(repeating: "中", count: 1400)]

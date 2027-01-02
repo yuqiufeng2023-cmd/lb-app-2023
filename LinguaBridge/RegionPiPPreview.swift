@@ -191,7 +191,10 @@ struct RegionPiPPlaybackTracker: Equatable {
     }
     let frames = snap.frameSequence.map { "帧\($0) " } ?? ""
     switch snap.state {
-    case .running: return frames + (snap.text.isEmpty ? "识别无文字" : "已识别，待稳定/翻译")
+    case .running:
+      if !snap.text.isEmpty { return frames + "已识别，待稳定/翻译" }
+      // 观测0 = Vision saw nothing; 观测N>0 = recognized but filtered.
+      return frames + "识别无文字" + (snap.ocrObservationCount.map { "·观测\($0)" } ?? "")
     case .overlayDetected: return frames + "识别到画中画标记，已过滤"
     case .wrongOrientation: return frames + "方向不匹配"
     case .unavailable: return frames + "帧不可用"

@@ -489,6 +489,29 @@ enum RegionOCRTextCollector {
     }
     return lines.joined(separator: "\n")
   }
+  // Dense screens (a chat filling a 100% x 62% region easily exceeds the
+  // 40-observation cap) must not read as "no text": keep the newest
+  // (bottom-most) lines that fit the same budget, skipping missing or
+  // individually over-budget candidates instead of rejecting the frame.
+  // Candidates are indexed top-to-bottom; result order is preserved.
+  static func collectLatest(count: Int, candidate: (Int) -> String?) -> String {
+    guard count > 0 else { return "" }
+    var lines: [String] = []
+    var remaining = RegionCaptureSnapshot.maxTextBytes
+    var index = count - 1
+    while index >= 0, lines.count < observationLimit {
+      defer { index -= 1 }
+      guard let line = candidate(index), !line.isEmpty else { continue }
+      let separator = lines.isEmpty ? 0 : 1
+      let available = remaining - separator
+      guard available > 0 else { break }
+      let bytes = line.utf8.prefix(available + 1).count
+      guard bytes <= available else { continue }
+      remaining = available - bytes
+      lines.append(line)
+    }
+    return lines.reversed().joined(separator: "\n")
+  }
 }
 // Evidence of two genuinely distinct OCR frames, generated in the capture
 // process (not by repeatedly polling the mailbox). No historical text retained.
@@ -550,6 +573,10 @@ struct RegionCaptureSnapshot: Codable, Equatable {
   var fixtureCue: RegionFixtureCue? = nil
   // Producer video-frame counter for on-screen diagnostics only.
   var frameSequence: UInt64? = nil
+  // Vision observation count for on-screen diagnostics only: 0 means
+  // Vision saw no text at all; >0 with empty text means filtering
+  // dropped what was recognized. Never carries recognized content.
+  var ocrObservationCount: Int? = nil
   var run: RegionCaptureRun? {
     segmentID.map { RegionCaptureRun(sessionID: id, segmentID: $0) }
   }

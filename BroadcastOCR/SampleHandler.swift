@@ -260,33 +260,58 @@ final class SampleHandler: RPBroadcastSampleHandler {
       let crop = image.cropped(to: rect).transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
       let scale = min(1, 1280 / max(rect.width, rect.height))
       let reduced = scale == 1 ? crop : crop.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-      let request = VNRecognizeTextRequest()
-      request.usesLanguageCorrection = true
-      switch languagePlan {
-      case .automatic:
-        request.recognitionLevel = .fast
-        request.automaticallyDetectsLanguage = true
-      case .fast(let code):
-        request.recognitionLevel = .fast
-        request.recognitionLanguages = [code]
-      case .accurate(let code):
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = [code]
-      case .bilingual(let level, let source, let target):
-        request.recognitionLevel = level == .fast ? .fast : .accurate
-        request.automaticallyDetectsLanguage = false
-        request.recognitionLanguages = [source, target]
+      // Vision's default minimumTextHeight is 1/32 of the image height.
+      // Chat text in a tall region (100% x 62%) is ~3% of the crop
+      // height, so the default silently discarded every line and the
+      // PiP read "识别无文字" for thousands of frames. Admit small text.
+      func makeRequest(accurateRetry: Bool) -> VNRecognizeTextRequest {
+        let request = VNRecognizeTextRequest()
+        request.usesLanguageCorrection = true
+        request.minimumTextHeight = 0.01
+        switch languagePlan {
+        case .automatic:
+          request.recognitionLevel = accurateRetry ? .accurate : .fast
+          request.automaticallyDetectsLanguage = true
+        case .fast(let code):
+          request.recognitionLevel = accurateRetry ? .accurate : .fast
+          request.recognitionLanguages = [code]
+        case .accurate(let code):
+          request.recognitionLevel = .accurate
+          request.recognitionLanguages = [code]
+        case .bilingual(let level, let source, let target):
+          request.recognitionLevel = (accurateRetry || level == .accurate) ? .accurate : .fast
+          request.automaticallyDetectsLanguage = false
+          request.recognitionLanguages = [source, target]
+        }
+        return request
       }
+      let planIsAccurate: Bool
+      switch languagePlan {
+      case .accurate, .bilingual(.accurate, source: _, target: _): planIsAccurate = true
+      default: planIsAccurate = false
+      }
+      var request = makeRequest(accurateRetry: false)
       do {
         if imageContext == nil { imageContext = CIContext(options: [.cacheIntermediates: false]) }
         guard let imageContext else { publish(.unavailable); return }
-        try VNImageRequestHandler(ciImage: reduced, orientation: .up, options: [.ciContext: imageContext]).perform([request])
+        let handler = VNImageRequestHandler(ciImage: reduced, orientation: .up, options: [.ciContext: imageContext])
+        try handler.perform([request])
+        // Fast recognition misses small chat text even below the height
+        // gate. One accurate retry on the same frame, only when fast
+        // saw nothing, before declaring the frame textless.
+        if (request.results ?? []).isEmpty, !planIsAccurate,
+           ProcessInfo.processInfo.systemUptime - now <= 2 {
+          let retry = makeRequest(accurateRetry: true)
+          try handler.perform([retry])
+          request = retry
+        }
         guard validateSession() else { return }
         // Drop stale results before candidate extraction and feedback hashing.
         guard ProcessInfo.processInfo.systemUptime - now <= 4 else { publish(.unavailable); return }
         if session.isAppleDynamicDiagnostic {
           guard ProcessInfo.processInfo.systemUptime - now <= 4 else { publish(.unavailable); return }
-          let raw = Self.diagnosticText(request)
+          let observationCount = request.results?.count ?? 0
+          let raw = Self.dynamicText(request)
           var feedbackDigest: String?
           let classification = RegionDynamicOCRClassification.classify(raw) { value in
             guard let channel, let digest = RegionFeedbackLease.nativeDigest(sessionID: session.id, text: value) else { return false }
@@ -297,7 +322,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
           switch classification {
           case .overlay: publish(.overlayDetected); return
           case .unavailable:
-            stability.reset(); publish(.running, frameTime: frameTime, diagnosticFrame: true, diagnosticOCRCompleted: true); return
+            stability.reset(); publish(.running, frameTime: frameTime, diagnosticFrame: true, diagnosticOCRCompleted: true, ocrObservationCount: observationCount); return
           case .source(let value): text = value
           }
           let match = stability.observe(text: text, time: frameTime, pts: pts)
@@ -306,9 +331,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
           if let match {
             recordStableFrame(match, feedbackDigest)
             guard ProcessInfo.processInfo.systemUptime - now <= 4 else { publish(.unavailable); return }
-            publish(.running, text: text, frameTime: frameTime, previousMatchingTime: match, diagnosticFrame: true, diagnosticOCRCompleted: true)
+            publish(.running, text: text, frameTime: frameTime, previousMatchingTime: match, diagnosticFrame: true, diagnosticOCRCompleted: true, ocrObservationCount: observationCount)
           } else {
-            publish(.running, frameTime: frameTime, diagnosticFrame: true, diagnosticOCRCompleted: true, preserveStability: true)
+            publish(.running, frameTime: frameTime, diagnosticFrame: true, diagnosticOCRCompleted: true, preserveStability: true, ocrObservationCount: observationCount)
           }
           return
         }
@@ -352,13 +377,22 @@ final class SampleHandler: RPBroadcastSampleHandler {
       } catch { publish(.unavailable) }
     }
   }
-  // Both diagnostic modes reject incomplete or over-limit results. Avoid
+  // Fixture mode rejects incomplete or over-limit results. Avoid
   // extracting up to 40 candidates when rejection is already certain.
   private static func diagnosticText(_ request: VNRecognizeTextRequest) -> String {
     guard let rawObservations = request.results else { return "" }
     let observations = rawObservations.sorted { $0.boundingBox.maxY > $1.boundingBox.maxY }
     return RegionOCRTextCollector.collect(count: observations.count, requireComplete: true,
       candidate: { observations[$0].topCandidates(1).first?.string }) ?? ""
+  }
+  // Dynamic subtitles: a dense chat screen exceeds 40 observations, and
+  // rejecting the whole frame read as "识别无文字" forever. Keep the
+  // newest (bottom-most) lines within budget instead.
+  private static func dynamicText(_ request: VNRecognizeTextRequest) -> String {
+    guard let rawObservations = request.results else { return "" }
+    let observations = rawObservations.sorted { $0.boundingBox.maxY > $1.boundingBox.maxY }
+    return RegionOCRTextCollector.collectLatest(count: observations.count,
+      candidate: { observations[$0].topCandidates(1).first?.string })
   }
   // Only called synchronously inside the ReplayKit autorelease pool. Hash
   // active rows in place and unlock before Vision or mailbox I/O. Unsupported
@@ -406,12 +440,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
     return true
   }
-  private func publish(_ state: RegionCaptureSnapshot.State, text: String = "", frameTime: TimeInterval? = nil, previousMatchingTime: TimeInterval? = nil, diagnosticFrame: Bool? = nil, diagnosticOCRCompleted: Bool? = nil, fixtureCue: RegionFixtureCue? = nil, preserveStability: Bool = false, lockWait: TimeInterval = 0.1) {
+  private func publish(_ state: RegionCaptureSnapshot.State, text: String = "", frameTime: TimeInterval? = nil, previousMatchingTime: TimeInterval? = nil, diagnosticFrame: Bool? = nil, diagnosticOCRCompleted: Bool? = nil, fixtureCue: RegionFixtureCue? = nil, preserveStability: Bool = false, ocrObservationCount: Int? = nil, lockWait: TimeInterval = 0.1) {
     guard validateSession(), let channel, let session else { return }
     if state != .running || (text.isEmpty && !preserveStability) { stability.reset(); contentGate.reset() }
     if state != .running || diagnosticOCRCompleted != true { fixtureGate.reset() }
     do {
-      guard try channel.publishResult(.init(id: session.id, time: frameTime ?? Date().timeIntervalSince1970, state: state, text: text, previousMatchingTime: previousMatchingTime, diagnosticFrame: diagnosticFrame, segmentID: pauseState.segmentID, cueID: text.isEmpty ? nil : stability.cueID, diagnosticOCRCompleted: diagnosticOCRCompleted, fixtureCue: fixtureCue, frameSequence: frameSequence), lockWait: lockWait) else {
+      guard try channel.publishResult(.init(id: session.id, time: frameTime ?? Date().timeIntervalSince1970, state: state, text: text, previousMatchingTime: previousMatchingTime, diagnosticFrame: diagnosticFrame, segmentID: pauseState.segmentID, cueID: text.isEmpty ? nil : stability.cueID, diagnosticOCRCompleted: diagnosticOCRCompleted, fixtureCue: fixtureCue, frameSequence: frameSequence, ocrObservationCount: ocrObservationCount), lockWait: lockWait) else {
         resetObservations()
         finish("共享字幕通道未接受本次快照，采集已停止，请重新准备")
         return

@@ -402,6 +402,7 @@ private final class RegionNativeProbeCallbacks: NSObject, SCContentSharingPicker
       }
       guard let plan else { return nil }
       request.usesLanguageCorrection = true
+      request.minimumTextHeight = 0.01 // default 1/32 drops chat-sized text in tall regions
       switch plan {
       case .automatic: request.recognitionLevel = .fast; request.automaticallyDetectsLanguage = true
       case .fast(let code): request.recognitionLevel = .fast; request.recognitionLanguages = [code]
